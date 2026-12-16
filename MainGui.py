@@ -41,6 +41,7 @@ for _sub in (
 ):
     sys.path.append(resource_path(_sub))
 
+from nn_utils import fast_count_lines, iter_uint8_csv_chunks
 from extract_whole_folder_fragments import extract_whole_folder_fragments
 from extract_each_file_fragments import extract_random_fragments_file, extract_random_fragments_file_random_pad
 from nist_suite import (
@@ -998,90 +999,11 @@ def generate_feature_headers(dic_checklist):
     return headers
 
 
-def _fast_count_lines(file_path: str) -> int:
-    """Fast binary buffered newline counter for large CSV files (excludes detected header)."""
-    skip_rows, _ = _detect_header_and_frag_width(file_path)
-    count = 0
-    with open(file_path, 'rb') as f:
-        while True:
-            buf = f.read(1048576)
-            if not buf:
-                break
-            count += buf.count(b'\n')
-    return max(1, count - skip_rows)
-
-
-def _detect_header_and_frag_width(file_path: str):
-    """
-    Inspects the first two lines of a fragment CSV to determine:
-      1) Whether row 0 is a header row (either non-numeric OR mismatched column count vs row 1,
-         e.g., pandas duplicate-column suffix headers like '167.1, 11.1, ...' of width 5542
-         followed by 4096-byte data rows).
-      2) The exact fragment byte width (number of data columns).
-    """
-    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-        line0 = f.readline().strip()
-        line1 = f.readline().strip()
-
-    if not line0:
-        return 0, 0
-
-    cols0 = [c for c in line0.split(',') if c != '']
-    if not line1:
-        try:
-            float(cols0[0].strip())
-            return 0, len(cols0)
-        except ValueError:
-            return 1, len(cols0)
-
-    cols1 = [c for c in line1.split(',') if c != '']
-    # Check if line0 has non-numeric tokens OR differs in column count from line1
-    is_non_numeric = False
-    try:
-        float(cols0[0].strip())
-    except ValueError:
-        is_non_numeric = True
-
-    if is_non_numeric or (len(cols0) != len(cols1)):
-        return 1, len(cols1)
-    return 0, len(cols0)
-
-
-def _iter_uint8_fragment_chunks(file_path: str, chunk_size: int):
-    """
-    Safely streams fragment rows as contiguous uint8 (0..255) NumPy blocks,
-    automatically skipping both text headers and numeric/pandas-mangled headers
-    (such as duplicate-column headers like '167.1, 11.1' with different column count)
-    and handling float-formatted bytes (e.g., '243.0') without NaN padding.
-    """
-    skip_rows, data_cols = _detect_header_and_frag_width(file_path)
-    usecols = list(range(data_cols)) if data_cols > 0 else None
-
-    for chunk_df in pd.read_csv(
-        file_path,
-        header=None,
-        skiprows=skip_rows,
-        usecols=usecols,
-        chunksize=chunk_size,
-        engine='c',
-    ):
-        arr = chunk_df.to_numpy()
-        if np.issubdtype(arr.dtype, np.integer):
-            yield np.clip(arr, 0, 255).astype(np.uint8, copy=False)
-        elif np.issubdtype(arr.dtype, np.floating):
-            if np.isnan(arr).any():
-                arr = np.nan_to_num(arr, nan=0.0)
-            yield np.rint(np.clip(arr, 0.0, 255.0)).astype(np.uint8)
-        else:
-            num_df = chunk_df.apply(pd.to_numeric, errors='coerce').fillna(0.0)
-            yield np.rint(np.clip(num_df.to_numpy(dtype=np.float64), 0.0, 255.0)).astype(np.uint8)
-
-
 def parallel_feature_extraction_large_file(window, input_file_path, output_file_path, dic_checklist, cancel_event, chunk_size=200):
     try:
         num_cores = max(1, int(mp.cpu_count() * dic_checklist["-cpu-"] / 100))
         window.write_event_value('-THREAD-UPDATE-', (0, 100, 'Stage 1/2: Counting fragments...', 'Calculating...'))
-        row_count = _fast_count_lines(input_file_path)
+        row_count = fast_count_lines(input_file_path)
         total_chunks = max(1, ceil(row_count / chunk_size))
         if cancel_event.is_set():
             window.write_event_value('-THREAD-DONE-', (False, "Cancelled by user."))
@@ -1095,7 +1017,7 @@ def parallel_feature_extraction_large_file(window, input_file_path, output_file_
         mp_subchunk = max(1, chunk_size // (num_cores * 2))
 
         with mp.Pool(processes=num_cores) as pool:
-            for i, uint8_block in enumerate(_iter_uint8_fragment_chunks(input_file_path, chunk_size)):
+            for i, (uint8_block, _) in enumerate(iter_uint8_csv_chunks(input_file_path, chunk_size)):
                 if cancel_event.is_set():
                     window.write_event_value('-THREAD-DONE-', (False, "Process cancelled by user."))
                     return
@@ -1112,6 +1034,8 @@ def parallel_feature_extraction_large_file(window, input_file_path, output_file_
                 etr = (elapsed / pct) - elapsed if pct > 0 else 0
                 window.write_event_value('-THREAD-UPDATE-', (cw, total_chunks, f'Processed chunk {cw} of {total_chunks} ({int(pct * 100)}%)', f"Elapsed: {format_time(elapsed)} | ETR: {format_time(etr)}"))
 
+        if is_first_chunk:
+            raise ValueError(f"No data rows found in CSV file: {input_file_path}")
         window.write_event_value('-THREAD-DONE-', (True, f"Features successfully saved to: {output_file_path}"))
     except Exception as e:
         window.write_event_value('-THREAD-ERROR-', str(e))
@@ -1209,7 +1133,7 @@ def parallel_detection_large_file(window, input_file_path, output_file_path, met
         num_cores = max(1, int(mp.cpu_count() * cpu_percent / 100))
 
         window.write_event_value('-THREAD-UPDATE-', (0, 100, 'Stage 1/2: Counting fragments...', 'Calculating...'))
-        row_count = _fast_count_lines(input_file_path)
+        row_count = fast_count_lines(input_file_path)
         total_chunks = max(1, ceil(row_count / eff_chunk_size))
         if cancel_event.is_set():
             window.write_event_value('-THREAD-DONE-', (False, "Cancelled by user."))
@@ -1231,7 +1155,7 @@ def parallel_detection_large_file(window, input_file_path, output_file_path, met
         pool = mp.Pool(processes=num_cores) if need_pool else None
 
         try:
-            for i, uint8_block in enumerate(_iter_uint8_fragment_chunks(input_file_path, eff_chunk_size)):
+            for i, (uint8_block, _) in enumerate(iter_uint8_csv_chunks(input_file_path, eff_chunk_size)):
                 if cancel_event.is_set():
                     window.write_event_value('-THREAD-DONE-', (False, "Detection stopped by user."))
                     return
@@ -1259,6 +1183,8 @@ def parallel_detection_large_file(window, input_file_path, output_file_path, met
                 pool.close()
                 pool.join()
 
+        if is_first_chunk:
+            raise ValueError(f"No data rows found in CSV file: {input_file_path}")
         unenc = total_processed - encrypted_count
         enc_pct = (100.0 * encrypted_count / total_processed) if total_processed else 0.0
         unenc_pct = (100.0 * unenc / total_processed) if total_processed else 0.0

@@ -17,7 +17,7 @@ a = Analysis(
         'combine_csv',
     ],
     binaries=[],
-    datas=[('icons', 'icons'), ('fragment_extractor', 'fragment_extractor'), ('feature_extractor', 'feature_extractor'), ('combine_csv', 'combine_csv')],
+    datas=[('icons', 'icons')],
     hiddenimports=[
         'nn_utils',
         'EnCoD_fspecials',
@@ -60,6 +60,9 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
+    Tree('fragment_extractor', prefix='fragment_extractor', excludes=['__pycache__', '*.pyc', '*.pyo']),
+    Tree('feature_extractor', prefix='feature_extractor', excludes=['__pycache__', '*.pyc', '*.pyo']),
+    Tree('combine_csv', prefix='combine_csv', excludes=['__pycache__', '*.pyc', '*.pyo']),
     strip=False,
     upx=True,
     upx_exclude=[],

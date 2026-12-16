@@ -4,7 +4,11 @@ Run with:
     python -m unittest discover -s tests -v
 """
 
+import ast
 import csv
+import functools
+import importlib
+import multiprocessing as mp
 import os
 import sys
 import tempfile
@@ -88,6 +92,7 @@ from Triumvir_ensemble import (
     inspect_triumvir_model_summary,
     predict_triumvir_batch,
 )
+from nn_utils import iter_uint8_csv_chunks
 from extract_whole_folder_fragments import extract_whole_folder_fragments
 from extract_each_file_fragments import extract_random_fragments_file
 from combine import concatenate_rows_gui, concatenate_columns_gui
@@ -377,6 +382,57 @@ class TestStage3TrainableDetectorsRoundTrip(unittest.TestCase):
             acc = float(np.mean(preds == self.test_labels))
             self.assertGreaterEqual(acc, 0.90)
 
+    def test_mismatched_lengths_and_empty_header_csv_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_csv = os.path.join(tmp, "empty.csv")
+            hdr_only = os.path.join(tmp, "header_only.csv")
+            with open(empty_csv, "w", encoding="utf-8"):
+                pass
+            with open(hdr_only, "w", encoding="utf-8") as f:
+                f.write("b0,b1,b2,b3\n")
+
+            with self.assertRaises(ValueError):
+                list(iter_uint8_csv_chunks(empty_csv, chunk_size=10))
+            self.assertEqual(list(iter_uint8_csv_chunks(hdr_only, chunk_size=10)), [])
+
+            u256 = os.path.join(tmp, "u256.csv")
+            e128 = os.path.join(tmp, "e128.csv")
+            rng = np.random.default_rng(11)
+            _write_uint8_csv(u256, rng.integers(32, 127, size=(6, 256), dtype=np.uint8))
+            _write_uint8_csv(e128, rng.integers(0, 256, size=(6, 128), dtype=np.uint8))
+
+            with self.assertRaises(ValueError):
+                train_bflcp_model(u256, e128, os.path.join(tmp, "b.npz"), epochs=1, batch_size=2, cpu_percent=10)
+            with self.assertRaises(ValueError):
+                train_triumvir_model(u256, e128, os.path.join(tmp, "t.npz"), epochs=1, batch_size=2, cpu_percent=10)
+
+    def test_spawn_multiprocessing_pool_prediction(self):
+        import MainGui
+
+        with tempfile.TemporaryDirectory() as tmp:
+            u_tr, e_tr = os.path.join(tmp, "u_tr.csv"), os.path.join(tmp, "e_tr.csv")
+            _write_uint8_csv(u_tr, self.unenc_tr)
+            _write_uint8_csv(e_tr, self.enc_tr)
+
+            b_path = os.path.join(tmp, "b_pool.npz")
+            t_path = os.path.join(tmp, "t_pool.npz")
+            train_bflcp_model(u_tr, e_tr, b_path, variant="BFLCp_270", epochs=2, batch_size=8, val_ratio=0.2, early_stop_patience=2, cpu_percent=10, seed=42)
+            train_triumvir_model(u_tr, e_tr, t_path, variant="Triumvir_Fast", epochs=2, batch_size=8, val_ratio=0.2, early_stop_patience=2, cpu_percent=10, seed=42)
+
+            b_mdl = load_bflcp_model(b_path)
+            t_mdl = load_triumvir_model(t_path)
+            block_64 = np.vstack([self.test_block] * 4)
+
+            ctx = mp.get_context("spawn")
+            with ctx.Pool(processes=2) as pool:
+                afrl_preds = pool.map(functools.partial(MainGui.detect_row_dispatch, method_key="AFRL"), block_64[:8])
+                b_preds = predict_bflcp_batch(block_64, b_mdl, pool=pool)
+                t_preds = predict_triumvir_batch(block_64[:32], t_mdl, pool=pool)
+
+            self.assertEqual(len(afrl_preds), 8)
+            self.assertEqual(b_preds.shape, (64,))
+            self.assertEqual(t_preds.shape, (32,))
+
 
 class TestStage4CSVCombiner(unittest.TestCase):
     def test_row_and_column_concatenation(self):
@@ -437,6 +493,30 @@ class TestPackagingMetadata(unittest.TestCase):
         import MainGui
         self.assertTrue(callable(MainGui.main))
         self.assertTrue(os.path.isfile(MainGui.resource_path(os.path.join("icons", "main_icon.png"))))
+
+    def test_pyinstaller_spec_paths_and_hiddenimports(self):
+        spec_path = os.path.join(REPO_ROOT, "AFRL_Studio.spec")
+        self.assertTrue(os.path.isfile(spec_path))
+        with open(spec_path, "r", encoding="utf-8") as f:
+            spec_src = f.read()
+
+        tree = ast.parse(spec_src)
+        pathex_vals, hidden_vals = [], []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.keyword) and node.arg == "pathex":
+                pathex_vals = ast.literal_eval(node.value)
+            elif isinstance(node, ast.keyword) and node.arg == "hiddenimports":
+                hidden_vals = ast.literal_eval(node.value)
+
+        self.assertTrue(len(pathex_vals) > 0)
+        for p in pathex_vals:
+            self.assertTrue(os.path.isdir(os.path.join(REPO_ROOT, p)), f"Missing spec pathex dir: {p}")
+
+        self.assertTrue(len(hidden_vals) > 0)
+        for mod_name in hidden_vals:
+            importlib.import_module(mod_name)
+
+        self.assertIn("__pycache__", spec_src)
 
 
 if __name__ == "__main__":

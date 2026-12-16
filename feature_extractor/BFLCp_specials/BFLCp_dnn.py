@@ -366,12 +366,16 @@ def train_bflcp_model(
         X_test_raw, y_test = None, None
         if test_unenc_csv and test_enc_csv and os.path.isfile(test_unenc_csv) and os.path.isfile(test_enc_csv):
             _notify(50, 100, "Stage 2/3: Extracting test evaluation features...", f"Elapsed: {fmt_hms(time.time() - t_start)}")
-            tx0, _ = load_bflcp_features_from_csv(test_unenc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
+            tx0, tlen0 = load_bflcp_features_from_csv(test_unenc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
             if tx0 is None:
                 return {"cancelled": True}
-            tx1, _ = load_bflcp_features_from_csv(test_enc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
+            tx1, tlen1 = load_bflcp_features_from_csv(test_enc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
             if tx1 is None:
                 return {"cancelled": True}
+            if tlen0 != len0 or tlen1 != len0:
+                raise ValueError(
+                    f"Test fragment lengths ({tlen0}B, {tlen1}B) must match training fragment length ({len0}B)."
+                )
             X_test_raw = np.vstack([tx0, tx1]).astype(np.float32, copy=False)
             y_test = np.concatenate([np.zeros(len(tx0), dtype=np.int64), np.ones(len(tx1), dtype=np.int64)])
     finally:
@@ -379,11 +383,15 @@ def train_bflcp_model(
             pool_ctx.close()
             pool_ctx.join()
 
+    if len0 != len1:
+        raise ValueError(
+            f"Unencrypted ({len0}B) and Encrypted ({len1}B) training fragment lengths must match for BFLCp."
+        )
     X_all = np.vstack([x0, x1]).astype(np.float32, copy=False)
     y_all = np.concatenate([np.zeros(len(x0), dtype=np.int64), np.ones(len(x1), dtype=np.int64)])
     if len(X_all) < 4:
         raise ValueError("Need at least 4 total training fragments to split train/validation sets with BatchNorm1d.")
-    frag_len = len0 if len0 == len1 else len0
+    frag_len = len0
     del x0, x1
 
     # Stratified split BEFORE fitting scaler (zero data leakage)
@@ -467,10 +475,3 @@ def predict_bflcp_probs_batch(byte_block: np.ndarray, model: dict, pool=None) ->
 def predict_bflcp_batch(byte_block: np.ndarray, model: dict, pool=None) -> np.ndarray:
     probs = predict_bflcp_probs_batch(byte_block, model, pool=pool)
     return np.argmax(probs, axis=1).astype(np.uint8)
-
-
-def BFLCp_test(byte_data, model: dict) -> int:
-    row = np.asarray(byte_data, dtype=np.uint8)
-    if row.size == 0:
-        return 0
-    return int(predict_bflcp_batch(row[None, :], model)[0])

@@ -663,12 +663,16 @@ def train_triumvir_model(
         txs, txq, txp, y_test = None, None, None, None
         if test_unenc_csv and test_enc_csv and os.path.isfile(test_unenc_csv) and os.path.isfile(test_enc_csv):
             _notify(40, 100, "Stage 1/5: Extracting test CSV modalities...", f"Elapsed: {fmt_hms(time.time() - t_start)}")
-            txs0, txq0, txp0, _ = load_triumvir_modalities_from_csv(test_unenc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
+            txs0, txq0, txp0, tlen0 = load_triumvir_modalities_from_csv(test_unenc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
             if txs0 is None:
                 return {"cancelled": True}
-            txs1, txq1, txp1, _ = load_triumvir_modalities_from_csv(test_enc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
+            txs1, txq1, txp1, tlen1 = load_triumvir_modalities_from_csv(test_enc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
             if txs1 is None:
                 return {"cancelled": True}
+            if tlen0 != len0 or tlen1 != len0:
+                raise ValueError(
+                    f"Test fragment lengths ({tlen0}B, {tlen1}B) must match training fragment length ({len0}B)."
+                )
             txs = np.vstack([txs0, txs1]).astype(np.float32, copy=False)
             txq = np.vstack([txq0, txq1]).astype(np.float32, copy=False)
             txp = np.vstack([txp0, txp1]).astype(np.float32, copy=False)
@@ -678,6 +682,10 @@ def train_triumvir_model(
             pool_ctx.close()
             pool_ctx.join()
 
+    if len0 != len1:
+        raise ValueError(
+            f"Unencrypted ({len0}B) and Encrypted ({len1}B) training fragment lengths must match for Triumvir."
+        )
     X_stat_all = np.vstack([xs0, xs1]).astype(np.float32, copy=False)
     X_seq_all = np.vstack([xq0, xq1]).astype(np.float32, copy=False)
     X_spat_all = np.vstack([xp0, xp1]).astype(np.float32, copy=False)
@@ -685,7 +693,7 @@ def train_triumvir_model(
     n_total = len(y_all)
     if n_total < 6:
         raise ValueError("Need at least 6 total training fragments for 3-way train/cal/val splitting.")
-    frag_len = len0 if len0 == len1 else len0
+    frag_len = len0
     del xs0, xq0, xp0, xs1, xq1, xp1
 
     # 3-way stratified split via index array so all 3 modalities share identical splits
@@ -816,10 +824,3 @@ def predict_triumvir_probs_batch(byte_block: np.ndarray, model: dict, pool=None)
 def predict_triumvir_batch(byte_block: np.ndarray, model: dict, pool=None) -> np.ndarray:
     probs = predict_triumvir_probs_batch(byte_block, model, pool=pool)
     return np.argmax(probs, axis=1).astype(np.uint8)
-
-
-def Triumvir_test(byte_data, model: dict) -> int:
-    row = np.asarray(byte_data, dtype=np.uint8)
-    if row.size == 0:
-        return 0
-    return int(predict_triumvir_batch(row[None, :], model)[0])

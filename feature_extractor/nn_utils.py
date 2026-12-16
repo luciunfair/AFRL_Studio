@@ -81,17 +81,20 @@ def iter_uint8_csv_chunks(file_path: str, chunk_size: int = 2000):
     total_rows = fast_count_lines(file_path)
     usecols = list(range(data_cols))
 
-    for chunk_df in pd.read_csv(
-        file_path,
-        header=None,
-        skiprows=skip_rows,
-        usecols=usecols,
-        chunksize=chunk_size,
-        engine="c",
-    ):
-        if chunk_df.empty:
-            continue
-        yield chunk_df_to_uint8(chunk_df), total_rows
+    try:
+        for chunk_df in pd.read_csv(
+            file_path,
+            header=None,
+            skiprows=skip_rows,
+            usecols=usecols,
+            chunksize=chunk_size,
+            engine="c",
+        ):
+            if chunk_df.empty:
+                continue
+            yield chunk_df_to_uint8(chunk_df), total_rows
+    except pd.errors.EmptyDataError:
+        return
 
 
 # =====================================================================

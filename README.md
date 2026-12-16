@@ -345,13 +345,13 @@ All five detectors were evaluated on the held-out validation splits of **ITC-IT*
 
 | Method | Train Split | ITC-IT Val Acc (F1) | EnCoD Val Acc (F1) | Latency (ms/frag) |
 | :--- | :--- | :---: | :---: | :---: |
-| **AFRL** | Training-Free | **95.80%** (**95.85%**) | 84.24% (86.00%) | 0.091–0.092 |
-| **HEDGE** | Training-Free | 93.85% (93.76%) | 82.75% (84.27%) | 0.130–0.130 |
+| **AFRL** | Training-Free | **95.80%** (**95.85%**) | 84.24% (86.00%) | 0.090–0.092 |
+| **HEDGE** | Training-Free | 93.85% (93.76%) | 82.75% (84.27%) | 0.130 |
 | **EnCoD (SELU)** | Intra / Cross | 90.84% (91.24%) / 86.77% | 84.35% (86.03%) / 82.79% | **0.042–0.043** |
-| **DNN-BFLCp** | Intra / Cross | 89.64% (90.55%) / 86.69% | 84.23% (85.92%) / 80.71% | 0.405–0.416 |
+| **DNN-BFLCp** | Intra / Cross | 89.64% (90.55%) / 86.69% | 84.23% (85.92%) / 80.71% | 0.405–0.415 |
 | **Triumvir-Style** | Intra / Cross | 94.85% (95.00%) / **93.37%** | **85.74%** (**87.19%**) / 83.83% | 1.623–1.652 |
 
-*(Warmed 12-core worker pools; pure-NumPy/SciPy CPU training time on 96,000 EnCoD fragments: `EnCoD = 297.9 s` [5.0 min], `Triumvir-Style = 304.7 s` [5.1 min], `DNN-BFLCp = 62.2 s` feature extraction + `381.8 s/epoch`.)*
+*(Warmed 12-core worker pools; pure-NumPy/SciPy CPU training time on 96,000 EnCoD fragments: `EnCoD = 297.9 s` [5.0 min], `Triumvir-Style = 304.7 s` [5.1 min], `DNN-BFLCp = 62.2 s` feature extraction + `381.8 s/epoch` with default budget up to 60 epochs / patience 15.)*
 
 > **Pre-Trained `.npz` Model Bundles & Public Evaluation Datasets:**
 > * **Pre-Trained Models (`trained_models/`):** All six default-trained v1.7 `.npz` model bundles (`EnCoD_Detection/`, `BFLCp_Detection/`, and `Triumvir_Detection/` for both ITC-IT and EnCoD) are included directly in this repository so you can immediately load them in Stage 3 without retraining.

@@ -264,7 +264,7 @@ def train_encod_model(
     y_all = np.concatenate([np.zeros(len(x0), dtype=np.int64), np.ones(len(x1), dtype=np.int64)])
     if len(X_all) < 2:
         raise ValueError("Need at least 2 total training fragments to split train/validation sets.")
-    frag_len = len0 if len0 == len1 else len0
+    frag_len = len0 if len0 == len1 else 0
     del x0, x1
 
     X_train_raw, X_val_raw, y_train, y_val = stratified_split(X_all, y_all, val_ratio=val_ratio, seed=seed)
@@ -355,10 +355,3 @@ def predict_encod_probs_batch(byte_block: np.ndarray, model: dict) -> np.ndarray
 def predict_encod_batch(byte_block: np.ndarray, model: dict) -> np.ndarray:
     probs = predict_encod_probs_batch(byte_block, model)
     return np.argmax(probs, axis=1).astype(np.uint8)
-
-
-def EnCoD_test(byte_data, model: dict) -> int:
-    row = np.asarray(byte_data, dtype=np.uint8)
-    if row.size == 0:
-        return 0
-    return int(predict_encod_batch(row[None, :], model)[0])
