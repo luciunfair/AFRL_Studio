@@ -22,7 +22,7 @@ from nn_utils import (
     ActivationLayer,
     SequentialMLP,
 )
-from BLFCP_fspecials import lempel_ziv_complexity
+from BFLCp_fspecials import lempel_ziv_complexity
 from SOTA_fspecials import (
     ks_uniformity_test,
     wasserstein_uniform_distance,

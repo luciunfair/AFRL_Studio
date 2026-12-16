@@ -22,7 +22,7 @@ env/
 .DS_Store
 Thumbs.db
 
-# Local large raw benchmark corpora (~3.4 GB; download via public Google Drive links in README.md)
+# Local large raw benchmark corpora (~3.4 GB; download via Zenodo DOIs in README.md)
 dataset/
 
 # Installer notes & local manuscript working folder

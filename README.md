@@ -345,17 +345,19 @@ All five detectors were evaluated on the held-out validation splits of **ITC-IT*
 
 | Method | Train Split | ITC-IT Val Acc (F1) | EnCoD Val Acc (F1) | Latency (ms/frag) |
 | :--- | :--- | :---: | :---: | :---: |
-| **AFRL** | Training-Free | **95.80%** (**95.85%**) | 84.24% (86.00%) | 0.091–0.200 |
-| **HEDGE** | Training-Free | 93.85% (93.76%) | 82.75% (84.27%) | 0.132–0.136 |
-| **EnCoD (SELU)** | Intra / Cross | 90.84% (91.24%) / 86.77% | 84.35% (86.03%) / 82.79% | **0.042–0.048** |
-| **DNN-BFLCp** | Intra / Cross | 89.64% (90.55%) / 86.69% | 84.23% (85.92%) / 80.71% | 0.408–0.417 |
-| **Triumvir-Style** | Intra / Cross | 94.85% (95.00%) / **93.37%** | **85.74%** (**87.19%**) / 83.83% | 1.636–1.648 |
+| **AFRL** | Training-Free | **95.80%** (**95.85%**) | 84.24% (86.00%) | 0.091–0.092 |
+| **HEDGE** | Training-Free | 93.85% (93.76%) | 82.75% (84.27%) | 0.130–0.130 |
+| **EnCoD (SELU)** | Intra / Cross | 90.84% (91.24%) / 86.77% | 84.35% (86.03%) / 82.79% | **0.042–0.043** |
+| **DNN-BFLCp** | Intra / Cross | 89.64% (90.55%) / 86.69% | 84.23% (85.92%) / 80.71% | 0.405–0.416 |
+| **Triumvir-Style** | Intra / Cross | 94.85% (95.00%) / **93.37%** | **85.74%** (**87.19%**) / 83.83% | 1.623–1.652 |
+
+*(Warmed 12-core worker pools; pure-NumPy/SciPy CPU training time on 96,000 EnCoD fragments: `EnCoD = 297.9 s` [5.0 min], `Triumvir-Style = 304.7 s` [5.1 min], `DNN-BFLCp = 62.2 s` feature extraction + `381.8 s/epoch`.)*
 
 > **Pre-Trained `.npz` Model Bundles & Public Evaluation Datasets:**
 > * **Pre-Trained Models (`trained_models/`):** All six default-trained v1.7 `.npz` model bundles (`EnCoD_Detection/`, `BFLCp_Detection/`, and `Triumvir_Detection/` for both ITC-IT and EnCoD) are included directly in this repository so you can immediately load them in Stage 3 without retraining.
-> * **Extracted 4096-Byte Fragment Datasets (Public Google Drive Splits):**
->   * **ITC-IT fragments (`102,586` train + `25,648` val):** [Google Drive Folder](https://drive.google.com/drive/folders/1bDwUg5lHRk7DoZVlaM0tgYBxduquuETN) (derived from ITC-Image / Tavassoli et al. 2024 and ITC-Text / Mansouri Hanis & Teimouri 2019; protocol in Hosseinabadi & Teimouri 2026)
->   * **EnCoD fragments (`96,000` train + `24,000` val):** [Google Drive Folder](https://drive.google.com/drive/folders/1fgK8ugh8ETmrWlgfItpgilVDqyrpQrWU) (derived from De Gaspari et al. 2022)
+> * **Extracted 4096-Byte Fragment Datasets (Zenodo Permanent Archives):**
+>   * **ITC-IT Dataset (`102,586` train + `25,648` val):** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25250749.svg)](https://doi.org/10.5281/zenodo.25250749) — [Zenodo Record 25250749](https://zenodo.org/records/25250749) (derived from ITC-Image / Tavassoli et al. 2024 and ITC-Text / Mansouri Hanis & Teimouri 2019; protocol in Hosseinabadi & Teimouri 2026)
+>   * **EnCoD Dataset (`96,000` train + `24,000` val):** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25253559.svg)](https://doi.org/10.5281/zenodo.25253559) — [Zenodo Record 25253559](https://zenodo.org/records/25253559) (derived from De Gaspari et al. 2022)
 
 ---
 
@@ -396,9 +398,9 @@ AFRL_Studio/
 │   │   └── AFRL_fspecials.py
 │   ├── HEDGE_specials/                # HEDGE Chi-Square & Ensemble Suite
 │   │   └── HEDGE_fspecials.py
-│   ├── BLFCP_specials/                # BFLCp Features & 5-Layer BatchNorm+Dropout DNN
-│   │   ├── BLFCP_fspecials.py
-│   │   └── BFLCP_dnn.py
+│   ├── BFLCp_specials/                # BFLCp Features & 5-Layer BatchNorm+Dropout DNN
+│   │   ├── BFLCp_fspecials.py
+│   │   └── BFLCp_dnn.py
 │   ├── EnCoD_specials/                # EnCoD Byte-Histogram MLP Trainer & Predictor
 │   │   └── EnCoD_fspecials.py
 │   ├── SOTA_specials/                 # Multi-Modal, Markov & Spectral Feature Engine
@@ -468,7 +470,7 @@ If you use **AFRL Studio** or the **AFRL Framework** in academic research, pleas
 }
 ```
 
-Related detection benchmarks implemented or adapted in AFRL Studio: **NIST SP 800-22** (Bassham et al., 2010), **HEDGE** (Casino et al., IEEE TIFS 2019), **EnCoD** (De Gaspari et al., NCAA 2022), **DNN-BFLCp** (Skračić et al., VJCS 2023), and **Triumvir** (De Gaspari et al., arXiv:2605.31337, 2026).
+Related detection benchmarks implemented or adapted in AFRL Studio: **NIST SP 800-22** (Bassham et al., 2010), **HEDGE** (Casino et al., IEEE TIFS 2019), **EnCoD** (De Gaspari et al., NCAA 2022), **DNN-BFLCp** (Skračić et al., VJCS 2023), and **Triumvir** (De Gaspari et al., ESORICS / Springer LNCS 2026, `doi:10.1007/978-3-032-38692-2_15`).
 
 ---
 

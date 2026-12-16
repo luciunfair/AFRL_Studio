@@ -32,7 +32,7 @@ for _sub in (
     "feature_extractor",
     os.path.join("feature_extractor", "NIST"),
     os.path.join("feature_extractor", "HEDGE_specials"),
-    os.path.join("feature_extractor", "BLFCP_specials"),
+    os.path.join("feature_extractor", "BFLCp_specials"),
     os.path.join("feature_extractor", "SOTA_specials"),
     os.path.join("feature_extractor", "AFRL_specials"),
     os.path.join("feature_extractor", "EnCoD_specials"),
@@ -51,11 +51,11 @@ from nist_suite import (
     dft_test, serial_test, binary_matrix_rank_test, linear_complexity_test,
 )
 from HEDGE_fspecials import chi2_uniform, chi_test_absolute, chi_test_confidence, HEDGE_test
-from BLFCP_fspecials import (
+from BFLCp_fspecials import (
     byte_frequency_distribution, discrete_fourier_transform,
     lempel_ziv_complexity, monte_carlo_pi_approximation,
 )
-from BFLCP_dnn import (
+from BFLCp_dnn import (
     BFLCP_VARIANTS, train_bflcp_model, load_bflcp_model,
     inspect_bflcp_model_summary, predict_bflcp_batch,
 )
@@ -931,7 +931,7 @@ def process_row(row, dic_checklist):
         if dic_checklist.get("18_2_chi2_uniform_pvalue"):
             all_features.append(p_value)
 
-    # BLFCP & EnCoD (19..22)
+    # BFLCp & EnCoD (19..22)
     if dic_checklist.get("19_byte_frequency_distribution"):
         all_features.extend(byte_frequency_distribution(row_np))
     if dic_checklist.get("20_discrete_fourier_transform"):

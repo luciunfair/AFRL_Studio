@@ -20,7 +20,7 @@ for _sub in (
     "feature_extractor",
     os.path.join("feature_extractor", "NIST"),
     os.path.join("feature_extractor", "HEDGE_specials"),
-    os.path.join("feature_extractor", "BLFCP_specials"),
+    os.path.join("feature_extractor", "BFLCp_specials"),
     os.path.join("feature_extractor", "SOTA_specials"),
     os.path.join("feature_extractor", "AFRL_specials"),
     os.path.join("feature_extractor", "EnCoD_specials"),
@@ -33,7 +33,7 @@ for _sub in (
 
 from AFRL_fspecials import AFRL_test, local_nibble_variance
 from HEDGE_fspecials import HEDGE_test, chi2_uniform, chi_test_absolute, chi_test_confidence
-from BLFCP_fspecials import (
+from BFLCp_fspecials import (
     byte_frequency_distribution,
     discrete_fourier_transform,
     lempel_ziv_complexity,
@@ -76,7 +76,7 @@ from EnCoD_fspecials import (
     inspect_encod_model_summary,
     predict_encod_batch,
 )
-from BFLCP_dnn import (
+from BFLCp_dnn import (
     train_bflcp_model,
     load_bflcp_model,
     inspect_bflcp_model_summary,

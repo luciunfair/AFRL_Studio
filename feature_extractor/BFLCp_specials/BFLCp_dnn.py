@@ -5,7 +5,7 @@ import numpy as np
 from scipy.fft import rfft
 from scipy.stats import chi2
 
-from BLFCP_fspecials import lempel_ziv_complexity
+from BFLCp_fspecials import lempel_ziv_complexity
 from nn_utils import (
     iter_uint8_csv_chunks,
     fit_scaler,

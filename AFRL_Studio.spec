@@ -9,7 +9,7 @@ a = Analysis(
         'feature_extractor',
         'feature_extractor/NIST',
         'feature_extractor/HEDGE_specials',
-        'feature_extractor/BLFCP_specials',
+        'feature_extractor/BFLCp_specials',
         'feature_extractor/SOTA_specials',
         'feature_extractor/AFRL_specials',
         'feature_extractor/EnCoD_specials',
@@ -21,7 +21,7 @@ a = Analysis(
     hiddenimports=[
         'nn_utils',
         'EnCoD_fspecials',
-        'BFLCP_dnn',
+        'BFLCp_dnn',
         'Triumvir_ensemble',
         'scipy.optimize',
         'scipy.fft',
