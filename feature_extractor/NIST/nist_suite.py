@@ -77,7 +77,7 @@ def longest_run_ones_in_a_block_test(bits):
 
 
 # 2. Overlapping Template Matching Test (Length-Adaptive & Vectorized)
-def overlapping_template_matching_test(bits, blen=6):
+def overlapping_template_matching_test(bits):
     b = _as_bits(bits)
     n = b.size
     if n < 512:
@@ -149,7 +149,7 @@ def approximate_entropy_test(bits):
         phi_m.append(float(np.sum(valid * np.log(valid / 10.0))))
 
     appen_m = phi_m[0] - phi_m[1]
-    chisq = 2.0 * n * (_LN2 - appen_m)
+    chisq = max(0.0, 2.0 * n * (_LN2 - appen_m))
     p = float(gammaincc((1 << (m - 1)), chisq / 2.0))
     return (p >= 0.01, p, None)
 
@@ -457,14 +457,16 @@ def serial_test(bits, patternlen=None):
     if n < 16:
         return (False, None, [0.0, 0.0])
 
-    m = patternlen if patternlen is not None else max(3, min(4, int(math.floor(math.log2(n))) - 2))
+    m = int(patternlen) if patternlen is not None else max(3, min(4, int(math.floor(math.log2(n))) - 2))
+    if m < 3:
+        return (False, None, [0.0, 0.0])
     padded = np.concatenate((b, b[:m - 1]))
     psi_sq_m = _psi_sq_fast(m, n, padded)
     psi_sq_mm1 = _psi_sq_fast(m - 1, n, padded)
     psi_sq_mm2 = _psi_sq_fast(m - 2, n, padded)
 
-    delta1 = psi_sq_m - psi_sq_mm1
-    delta2 = psi_sq_m - (2.0 * psi_sq_mm1) + psi_sq_mm2
+    delta1 = max(0.0, psi_sq_m - psi_sq_mm1)
+    delta2 = max(0.0, psi_sq_m - (2.0 * psi_sq_mm1) + psi_sq_mm2)
 
     P1 = float(gammaincc(1 << (m - 2), delta1 / 2.0))
     P2 = float(gammaincc(1 << (m - 3), delta2 / 2.0))
@@ -566,7 +568,7 @@ def _berlekamp_massey_int(bits_block: np.ndarray) -> int:
         if L == 0:
             d = bit_n
         else:
-            d = (c & (s_rev & ((1 << (L + 1)) - 1))).bit_count() & 1
+            d = bin(c & (s_rev & ((1 << (L + 1)) - 1))).count("1") & 1
         if d:
             t = c
             c ^= (b << (N - m))

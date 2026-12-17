@@ -1,6 +1,6 @@
 import math
 import numpy as np
-from scipy.special import gammaincc
+from scipy.special import gammaincc, erfc
 from scipy.stats import chi2
 
 
@@ -20,7 +20,7 @@ def _hedge_approximate_entropy_from_bits(bits: np.ndarray):
         ci = counts[counts > 0].astype(np.float64) / float(n)
         phi_m.append(float(np.sum(ci * np.log(ci / 10.0))))
     appen_m = phi_m[0] - phi_m[1]
-    chisq = 2.0 * n * (math.log(2.0) - appen_m)
+    chisq = max(0.0, 2.0 * n * (math.log(2.0) - appen_m))
     p = float(gammaincc(1 << (m - 1), chisq / 2.0))
     return (p >= 0.01, p)
 
@@ -53,7 +53,7 @@ def _cusum_p_value(n: int, z: int) -> float:
         k1 = np.arange(k1_start, k1_end + 1, dtype=np.float64)
         c1 = ((4.0 * k1 + 1.0) * z) * inv_sqrt_n
         c2 = ((4.0 * k1 - 1.0) * z) * inv_sqrt_n
-        sum_a = float(np.sum(0.5 * (np.vectorize(math.erfc)(-c1 * math.sqrt(0.5)) - np.vectorize(math.erfc)(-c2 * math.sqrt(0.5)))))
+        sum_a = float(np.sum(0.5 * (erfc(-c1 * math.sqrt(0.5)) - erfc(-c2 * math.sqrt(0.5)))))
     else:
         sum_a = 0.0
 
@@ -63,7 +63,7 @@ def _cusum_p_value(n: int, z: int) -> float:
         k2 = np.arange(k2_start, k2_end + 1, dtype=np.float64)
         c1 = ((4.0 * k2 + 3.0) * z) * inv_sqrt_n
         c2 = ((4.0 * k2 + 1.0) * z) * inv_sqrt_n
-        sum_b = float(np.sum(0.5 * (np.vectorize(math.erfc)(-c1 * math.sqrt(0.5)) - np.vectorize(math.erfc)(-c2 * math.sqrt(0.5)))))
+        sum_b = float(np.sum(0.5 * (erfc(-c1 * math.sqrt(0.5)) - erfc(-c2 * math.sqrt(0.5)))))
     else:
         sum_b = 0.0
 

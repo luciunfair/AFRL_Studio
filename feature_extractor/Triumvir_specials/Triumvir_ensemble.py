@@ -29,7 +29,7 @@ from SOTA_fspecials import (
     markov_bigram_features,
     structural_run_and_ascii,
 )
-from AFRL_fspecials import local_nibble_variance
+from AFRL_fspecials import compute_nibble_window_chi2
 
 TRIUMVIR_VARIANTS = {
     "Triumvir_Full": {
@@ -62,18 +62,10 @@ def _triumvir_row_worker(args):
     z_ratio = float(len(zlib.compress(row_u8.tobytes(), level=6)) / float(max(1, n)))
     max_run_norm, _ = structural_run_and_ascii(row_u8)
 
-    # Spatial LNV + mean window chi2
-    _, lnv_val, _ = local_nibble_variance(row_u8)
-    if n >= 64:
-        n_win = (n - 64) // 32 + 1
-        stride = row_u8.strides[0]
-        wins = np.lib.stride_tricks.as_strided(row_u8, shape=(n_win, 64), strides=(stride * 32, stride))
-        nibs = np.concatenate((wins >> 4, wins & 0x0F), axis=1)
-        row_off = (np.arange(n_win, dtype=np.int32) * 16)[:, None]
-        w_counts = np.bincount((nibs.astype(np.int32) + row_off).ravel(), minlength=n_win * 16).reshape(n_win, 16)
-        w_chi2_mean = float(np.mean(np.sum(((w_counts - 8.0) ** 2) / 8.0, axis=1)))
-    else:
-        w_chi2_mean = 0.0
+    # Spatial LNV + mean window chi2 (single sliding-window pass)
+    chi2_scores = compute_nibble_window_chi2(row_u8, window_size=64, overlap_size=32)
+    lnv_val = float(np.var(chi2_scores)) if chi2_scores.size >= 2 else 0.0
+    w_chi2_mean = float(np.mean(chi2_scores)) if chi2_scores.size >= 1 else 0.0
 
     if include_ks_wass:
         ks_s, ks_p = ks_uniformity_test(row_u8)
@@ -661,7 +653,11 @@ def train_triumvir_model(
             return {"cancelled": True}
 
         txs, txq, txp, y_test = None, None, None, None
-        if test_unenc_csv and test_enc_csv and os.path.isfile(test_unenc_csv) and os.path.isfile(test_enc_csv):
+        if test_unenc_csv and test_enc_csv:
+            if not os.path.isfile(test_unenc_csv):
+                raise FileNotFoundError(f"Unencrypted test CSV not found: {test_unenc_csv}")
+            if not os.path.isfile(test_enc_csv):
+                raise FileNotFoundError(f"Encrypted test CSV not found: {test_enc_csv}")
             _notify(40, 100, "Stage 1/5: Extracting test CSV modalities...", f"Elapsed: {fmt_hms(time.time() - t_start)}")
             txs0, txq0, txp0, tlen0 = load_triumvir_modalities_from_csv(test_unenc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
             if txs0 is None:

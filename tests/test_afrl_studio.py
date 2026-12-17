@@ -6,7 +6,7 @@ Run with:
 
 import ast
 import csv
-import functools
+import glob
 import importlib
 import multiprocessing as mp
 import os
@@ -92,9 +92,15 @@ from Triumvir_ensemble import (
     inspect_triumvir_model_summary,
     predict_triumvir_batch,
 )
-from nn_utils import iter_uint8_csv_chunks
+from nn_utils import (
+    BatchNorm1dLayer,
+    LinearLayer,
+    SequentialMLP,
+    detect_header_and_frag_width,
+    iter_uint8_csv_chunks,
+)
 from extract_whole_folder_fragments import extract_whole_folder_fragments
-from extract_each_file_fragments import extract_random_fragments_file
+from extract_each_file_fragments import extract_random_fragments_file, extract_random_fragments_file_random_pad
 from combine import concatenate_rows_gui, concatenate_columns_gui
 
 
@@ -148,10 +154,54 @@ class TestStage1FragmentExtraction(unittest.TestCase):
 
             out_per_file = os.path.join(tmp, "per_file.csv")
             with patch("extract_each_file_fragments.psg.popup"), patch("extract_each_file_fragments.psg.popup_error"):
-                extract_random_fragments_file(win, src_dir, fragment_size=256, num_fragments=2, dest_csv=out_per_file)
+                ok_pf = extract_random_fragments_file(win, src_dir, fragment_size=256, num_fragments=2, dest_csv=out_per_file)
+            self.assertTrue(ok_pf)
             arr_pf = np.loadtxt(out_per_file, delimiter=",", dtype=np.int64)
             self.assertEqual(arr_pf.shape, (6, 256))
             self.assertTrue(np.all((arr_pf >= 0) & (arr_pf <= 255)))
+
+    def test_exact_multiple_and_small_only_random_padding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            win = _DummyWindow()
+            src_exact = os.path.join(tmp, "exact")
+            os.makedirs(os.path.join(src_exact, "nested_subdir"), exist_ok=True)
+            b_exact = bytes(range(256))
+            with open(os.path.join(src_exact, "one_block.bin"), "wb") as f:
+                f.write(b_exact)
+
+            out_exact = os.path.join(tmp, "exact.csv")
+            with patch("extract_each_file_fragments.psg.popup"), patch("extract_each_file_fragments.psg.popup_error"):
+                ok_ex = extract_random_fragments_file(win, src_exact, fragment_size=256, num_fragments=1, dest_csv=out_exact)
+            self.assertTrue(ok_ex)
+            arr_ex = np.loadtxt(out_exact, delimiter=",", dtype=np.uint8).reshape(-1, 256)
+            self.assertEqual(arr_ex.shape, (1, 256))
+            self.assertTrue(np.array_equal(arr_ex[0], np.frombuffer(b_exact, dtype=np.uint8)))
+
+            out_whole_subdir = os.path.join(tmp, "whole_subdir.csv")
+            with patch("extract_whole_folder_fragments.psg.popup"), patch("extract_whole_folder_fragments.psg.popup_error"):
+                ok_ws = extract_whole_folder_fragments(win, src_exact, fragment_size=256, total_fragments=1, dest_csv=out_whole_subdir)
+            self.assertTrue(ok_ws)
+
+            src_pad = os.path.join(tmp, "pad")
+            os.makedirs(src_pad, exist_ok=True)
+            # 257-byte file: only the first full 256-byte chunk is valid; the 1-byte tail must NOT be random-padded.
+            large_bytes = np.arange(257, dtype=np.uint8) % 251
+            with open(os.path.join(src_pad, "large_257.bin"), "wb") as f:
+                f.write(large_bytes.tobytes())
+            # 100-byte file (< L=256): padded to 256 bytes in random-pad mode.
+            small_prefix = np.full(100, 77, dtype=np.uint8)
+            with open(os.path.join(src_pad, "small_100.bin"), "wb") as f:
+                f.write(small_prefix.tobytes())
+
+            out_pad = os.path.join(tmp, "pad.csv")
+            with patch("extract_each_file_fragments.psg.popup"), patch("extract_each_file_fragments.psg.popup_error"):
+                ok_pad = extract_random_fragments_file_random_pad(win, src_pad, fragment_size=256, num_fragments=1, dest_csv=out_pad)
+            self.assertTrue(ok_pad)
+            arr_pad = np.loadtxt(out_pad, delimiter=",", dtype=np.uint8).reshape(-1, 256)
+            self.assertEqual(arr_pad.shape, (2, 256))
+            row_sigs = {tuple(r.tolist()) for r in arr_pad}
+            self.assertIn(tuple(large_bytes[:256].tolist()), row_sigs)
+            self.assertTrue(any(np.array_equal(r[:100], small_prefix) for r in arr_pad))
 
 
 class TestStage2FeaturesAndSampleRegression(unittest.TestCase):
@@ -182,6 +232,10 @@ class TestStage2FeaturesAndSampleRegression(unittest.TestCase):
                 ):
                     res = fn(bits)
                     self.assertIsNotNone(res)
+                    if res[1] is not None:
+                        self.assertTrue(np.isfinite(res[1]), f"{fn.__name__} returned non-finite p-value {res[1]}")
+                    if res[2] is not None:
+                        self.assertTrue(np.all(np.isfinite(res[2])), f"{fn.__name__} returned non-finite list {res[2]}")
 
                 # HEDGE, BFLCp, SOTA, AFRL
                 c2 = chi2_uniform(vec, Length=frag_len)
@@ -226,6 +280,18 @@ class TestStage2FeaturesAndSampleRegression(unittest.TestCase):
             # Structured repeating fragment must be flagged unencrypted (0)
             self.assertEqual(AFRL_test(unenc), 0)
             self.assertEqual(HEDGE_test(unenc), 0)
+
+        # Balanced 256-byte table & periodic 12-bit motif: must never emit NaN or raise ValueError
+        balanced_4k = np.tile(np.arange(256, dtype=np.uint8), 16)
+        bal_bits = np.unpackbits(balanced_4k)
+        aet_ok, aet_p, _ = approximate_entropy_test(bal_bits)
+        self.assertTrue(aet_ok)
+        self.assertTrue(np.isfinite(aet_p) and abs(aet_p - 1.0) < 1e-12)
+
+        motif_bits = np.tile(np.array([1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 0], dtype=np.uint8), 2731)[:32768]
+        _, _, ser_p = serial_test(motif_bits)
+        self.assertTrue(np.all(np.isfinite(ser_p)))
+        self.assertEqual(serial_test(motif_bits, patternlen=2), (False, None, [0.0, 0.0]))
 
     def test_sample_dataset_matches_published_outputs(self):
         sample_csv = os.path.join(REPO_ROOT, "sample_dataset", "sample_dataset.csv")
@@ -395,20 +461,75 @@ class TestStage3TrainableDetectorsRoundTrip(unittest.TestCase):
                 list(iter_uint8_csv_chunks(empty_csv, chunk_size=10))
             self.assertEqual(list(iter_uint8_csv_chunks(hdr_only, chunk_size=10)), [])
 
+            # Header edge cases: mixed numeric/text, PEP 515 underscore-digits, and pandas 0..W-1 headers
+            for hdr_line, n_cols in (
+                ("0,b1,b2,b3\n", 4),
+                ("1_1,1_2,1_3,1_4\n", 4),
+                (",".join(str(i) for i in range(260)) + "\n", 260),
+            ):
+                p_hdr = os.path.join(tmp, f"hdr_{n_cols}.csv")
+                with open(p_hdr, "w", encoding="utf-8") as f:
+                    f.write(hdr_line)
+                    f.write(",".join(["10"] * n_cols) + "\n")
+                skip, width = detect_header_and_frag_width(p_hdr)
+                self.assertEqual((skip, width), (1, n_cols), f"Header detection failed for {hdr_line.strip()[:20]}")
+
             u256 = os.path.join(tmp, "u256.csv")
             e128 = os.path.join(tmp, "e128.csv")
+            e256 = os.path.join(tmp, "e256.csv")
             rng = np.random.default_rng(11)
             _write_uint8_csv(u256, rng.integers(32, 127, size=(6, 256), dtype=np.uint8))
             _write_uint8_csv(e128, rng.integers(0, 256, size=(6, 128), dtype=np.uint8))
+            _write_uint8_csv(e256, rng.integers(0, 256, size=(6, 256), dtype=np.uint8))
 
+            with self.assertRaises(ValueError):
+                train_encod_model(u256, e128, os.path.join(tmp, "e.npz"), epochs=1, batch_size=2)
             with self.assertRaises(ValueError):
                 train_bflcp_model(u256, e128, os.path.join(tmp, "b.npz"), epochs=1, batch_size=2, cpu_percent=10)
             with self.assertRaises(ValueError):
                 train_triumvir_model(u256, e128, os.path.join(tmp, "t.npz"), epochs=1, batch_size=2, cpu_percent=10)
 
-    def test_spawn_multiprocessing_pool_prediction(self):
+            missing_csv = os.path.join(tmp, "does_not_exist.csv")
+            with self.assertRaises(FileNotFoundError):
+                train_encod_model(u256, e256, os.path.join(tmp, "e2.npz"), test_unenc_csv=missing_csv, test_enc_csv=e256, epochs=1, batch_size=2)
+            with self.assertRaises(FileNotFoundError):
+                train_bflcp_model(u256, e256, os.path.join(tmp, "b2.npz"), test_unenc_csv=missing_csv, test_enc_csv=e256, epochs=1, batch_size=2, cpu_percent=10)
+            with self.assertRaises(FileNotFoundError):
+                train_triumvir_model(u256, e256, os.path.join(tmp, "t2.npz"), test_unenc_csv=missing_csv, test_enc_csv=e256, epochs=1, batch_size=2, cpu_percent=10)
+
+            # BatchNorm1d guard: n_train < 2 must fail cleanly instead of skipping every epoch
+            bn_mlp = SequentialMLP([LinearLayer(4, 2), BatchNorm1dLayer(2)])
+            with self.assertRaises(ValueError):
+                bn_mlp.train_loop(
+                    np.zeros((1, 4), dtype=np.float32),
+                    np.array([0], dtype=np.int64),
+                    np.zeros((1, 4), dtype=np.float32),
+                    np.array([1], dtype=np.int64),
+                    epochs=1,
+                    batch_size=2,
+                )
+
+    def test_dynamic_detection_registry_extensibility(self):
         import MainGui
 
+        custom_key = "MyDetector"
+        try:
+            MainGui.DETECTION_METHODS_REGISTRY[custom_key] = {
+                "name": "Custom Byte-Statistics Detector (1 = Encrypted, 0 = Unencrypted)",
+                "func": AFRL_test,
+                "requires_model": False,
+                "header": "MyDet_encrypted",
+                "description": "Custom detector over raw uint8 byte fragments.",
+            }
+            radios = MainGui.build_detection_method_radios()
+            keys = [row[0].Key for row in radios]
+            radio_key = MainGui.detection_method_radio_key(custom_key)
+            self.assertIn(radio_key, keys)
+            self.assertEqual(MainGui.resolve_selected_detection_method({radio_key: True}), custom_key)
+        finally:
+            MainGui.DETECTION_METHODS_REGISTRY.pop(custom_key, None)
+
+    def test_spawn_multiprocessing_pool_prediction(self):
         with tempfile.TemporaryDirectory() as tmp:
             u_tr, e_tr = os.path.join(tmp, "u_tr.csv"), os.path.join(tmp, "e_tr.csv")
             _write_uint8_csv(u_tr, self.unenc_tr)
@@ -425,7 +546,7 @@ class TestStage3TrainableDetectorsRoundTrip(unittest.TestCase):
 
             ctx = mp.get_context("spawn")
             with ctx.Pool(processes=2) as pool:
-                afrl_preds = pool.map(functools.partial(MainGui.detect_row_dispatch, method_key="AFRL"), block_64[:8])
+                afrl_preds = pool.map(AFRL_test, block_64[:8])
                 b_preds = predict_bflcp_batch(block_64, b_mdl, pool=pool)
                 t_preds = predict_triumvir_batch(block_64[:32], t_mdl, pool=pool)
 
@@ -465,6 +586,32 @@ class TestStage4CSVCombiner(unittest.TestCase):
             with open(out_cols, "r", encoding="utf-8") as f:
                 cols = list(csv.reader(f))
             self.assertEqual(cols, [["c1", "c2", "c3"], ["1", "2", "9"], ["3", "4", "10"]])
+
+    def test_same_file_overwrite_guard_and_trailing_blank_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f1 = os.path.join(tmp, "a.csv")
+            f2 = os.path.join(tmp, "b.csv")
+            out_cols = os.path.join(tmp, "merged_cols.csv")
+
+            orig_content = "c1,c2\n1,2\n3,4\n\n"
+            with open(f1, "w", newline="", encoding="utf-8") as f:
+                f.write(orig_content)
+            with open(f2, "w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerows([["c3"], [9], [10]])
+
+            win = _DummyWindow()
+            with patch("combine.psg.popup"), patch("combine.psg.popup_error"):
+                ok_row_same = concatenate_rows_gui(win, [f1, f1], f1, chunk_size=2, header=True)
+                ok_col_same = concatenate_columns_gui(win, [f1, f2], f1, chunk_size=2, header=True)
+                ok_col_blank = concatenate_columns_gui(win, [f1, f2], out_cols, chunk_size=2, header=True)
+
+            self.assertFalse(ok_row_same)
+            self.assertFalse(ok_col_same)
+            with open(f1, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), orig_content)
+            self.assertTrue(ok_col_blank)
+            with open(out_cols, "r", encoding="utf-8") as f:
+                self.assertEqual(list(csv.reader(f)), [["c1", "c2", "c3"], ["1", "2", "9"], ["3", "4", "10"]])
 
 
 class TestPackagingMetadata(unittest.TestCase):
@@ -517,6 +664,37 @@ class TestPackagingMetadata(unittest.TestCase):
             importlib.import_module(mod_name)
 
         self.assertIn("__pycache__", spec_src)
+
+    def test_python39_ast_and_tracked_docs_hygiene(self):
+        py_files = [
+            os.path.join(REPO_ROOT, "MainGui.py"),
+            *glob.glob(os.path.join(REPO_ROOT, "fragment_extractor", "*.py")),
+            *glob.glob(os.path.join(REPO_ROOT, "feature_extractor", "**", "*.py"), recursive=True),
+            *glob.glob(os.path.join(REPO_ROOT, "combine_csv", "*.py")),
+            *glob.glob(os.path.join(REPO_ROOT, "sample_dataset", "*.py")),
+            os.path.join(REPO_ROOT, "tests", "test_afrl_studio.py"),
+        ]
+        self.assertGreater(len(py_files), 10)
+        for p in py_files:
+            with open(p, "r", encoding="utf-8") as f:
+                src = f.read()
+            if os.path.abspath(p) != os.path.abspath(__file__):
+                self.assertNotIn(".bit_count(", src, f"Python 3.10+ bit_count found in {p}")
+                self.assertNotIn("weights_only=False", src, f"Unsafe torch.load found in {p}")
+
+        with open(os.path.join(REPO_ROOT, "README.md"), "r", encoding="utf-8") as f:
+            readme_txt = f.read()
+        self.assertNotIn("pyinstaller.txt", readme_txt)
+        self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, "main_icon.ico")))
+
+        try:
+            import tomllib
+        except ImportError:
+            return
+        with open(os.path.join(REPO_ROOT, "pyproject.toml"), "rb") as f:
+            cfg = tomllib.load(f)
+        sdist_inc = cfg["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]
+        self.assertIn("/trained_models/**", sdist_inc)
 
 
 if __name__ == "__main__":

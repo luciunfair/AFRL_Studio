@@ -41,6 +41,10 @@ def extract_whole_folder_fragments(window, folder_path, fragment_size, total_fra
             return False
             
         full_path = os.path.join(folder_path, filename)
+        if os.path.normcase(os.path.abspath(full_path)) == os.path.normcase(os.path.abspath(dest_csv)):
+            continue
+        if not os.path.isfile(full_path):
+            continue
         try:
             file_size = os.path.getsize(full_path)
             if file_size >= fragment_size:
@@ -59,7 +63,7 @@ def extract_whole_folder_fragments(window, folder_path, fragment_size, total_fra
         psg.popup_error(f"Only {total_chunks} chunks are available, but you requested {total_fragments}.")
         return False
     
-    selected_indices = set(random.sample(range(total_chunks), total_fragments))
+    selected_indices = random.sample(range(total_chunks), total_fragments)
     
     # --- Stage 2: Write selected fragments to CSV ---
     window['-STATUS-'].update(f'Stage 2 of 2: Writing {total_fragments} fragments...')

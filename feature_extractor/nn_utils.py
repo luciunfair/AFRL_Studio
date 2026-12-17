@@ -1,4 +1,5 @@
 import math
+import os
 import time
 import numpy as np
 import pandas as pd
@@ -16,9 +17,35 @@ def fmt_hms(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+def is_same_file_path(path_a: str, path_b: str) -> bool:
+    """Returns True when two non-empty paths resolve to the exact same file location."""
+    if not path_a or not path_b:
+        return False
+    return os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(os.path.abspath(path_b))
+
+
 # =====================================================================
 # CSV HEADER DETECTION & STREAMING UINT8 CHUNK LOADER
 # =====================================================================
+def _parse_numeric_row(cols):
+    """Parses all columns as finite floats, rejecting Python PEP 515 underscore literals."""
+    if not cols:
+        return None
+    vals = []
+    for col in cols:
+        s = col.strip()
+        if "_" in s:
+            return None
+        try:
+            v = float(s)
+        except ValueError:
+            return None
+        if not math.isfinite(v):
+            return None
+        vals.append(v)
+    return vals
+
+
 def detect_header_and_frag_width(file_path: str):
     """Detects optional CSV header row and exact fragment byte width."""
     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -29,22 +56,25 @@ def detect_header_and_frag_width(file_path: str):
         return 0, 0
 
     cols0 = [c for c in line0.split(",") if c != ""]
+    vals0 = _parse_numeric_row(cols0)
     if not line1:
-        try:
-            float(cols0[0].strip())
+        if vals0 is not None:
             return 0, len(cols0)
-        except ValueError:
-            return 1, len(cols0)
+        return 1, len(cols0)
 
     cols1 = [c for c in line1.split(",") if c != ""]
-    is_non_numeric = False
-    try:
-        float(cols0[0].strip())
-    except ValueError:
-        is_non_numeric = True
-
-    if is_non_numeric or (len(cols0) != len(cols1)):
+    vals1 = _parse_numeric_row(cols1)
+    if vals0 is None or (len(cols0) != len(cols1)):
         return 1, len(cols1)
+
+    if (
+        len(cols0) >= 257
+        and vals1 is not None
+        and all(v == float(idx) for idx, v in enumerate(vals0))
+        and all(0.0 <= v <= 255.0 for v in vals1)
+    ):
+        return 1, len(cols1)
+
     return 0, len(cols0)
 
 
@@ -443,6 +473,10 @@ class SequentialMLP:
         es_wait = 0
 
         n_train = X_train.shape[0]
+        if self.has_batchnorm and n_train < 2:
+            raise ValueError("BatchNorm1d training requires at least 2 training samples after train/validation split.")
+        if self.has_batchnorm and batch_size < 2:
+            raise ValueError("BatchNorm1d training requires batch_size >= 2.")
         rng = np.random.default_rng(seed)
         train_start = time.time()
 

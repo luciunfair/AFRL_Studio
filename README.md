@@ -224,7 +224,7 @@ To package the application manually using PyInstaller:
    # or:
    pyinstaller --noconfirm AFRL_Studio.spec
    ```
-   *(Or run the explicit CLI equivalent documented in `pyinstaller.txt`, including all `--paths` and `--hidden-import` flags for the pure-NumPy/SciPy training modules.)*
+   *(AFRL_Studio.spec automatically configures all module search paths, hidden SciPy/zlib imports, icon assets, and bytecode exclusions.)*
 
 3. Locate the executable in `dist/AFRL_Studio/AFRL_Studio.exe`.
 
@@ -253,7 +253,7 @@ Extracts cryptographic and statistical metrics per fragment row for machine lear
 | :--- | :--- | :--- |
 | **AFRL Preset** | `3_1` (AET), `4_1` (FWT), `5_1` (RT), `35_1` (LNV Success), `35_2` (LNV Stat), `36` (AFRL Combined) | Lightweight Real-Time Classification |
 | **HEDGE Preset** | `3_1` (AET), `4_1` (FWT), `8_1` (Cusum), `16` (Chi2 Abs), `17` (Chi2 Conf) | Chi-Square & NIST Ensemble Benchmark |
-| **EnCoD Preset** | 256 Normalized Byte Frequencies (`B0_freq` $\dots$ `B255_freq`) | Deep Learning / MLP Classifier Features |
+| **EnCoD Preset** | 256 Normalized Byte Frequencies (`19_byte_frequency_distribution_0` $\dots$ `19_byte_frequency_distribution_255`) | Deep Learning / MLP Classifier Features |
 | **BFLCp Preset** | Chi2 Stat/p-val, 256 Byte Frequencies, 10 DFT Coeffs, LZ76 Complexity, Monte Carlo $\pi$ | Statistical Complexity Profiling |
 | **SOTA Preset** | Moments, KS-Test, 1-Wasserstein, IoC, Rényi/Min/Tsallis Entropies, Autocorrelation, Markov Bigram & MI, Recompression, Wavelet Detail, SFM, ASCII | Comprehensive Multi-Modal Feature Vector |
 | **All NIST** | All 15 NIST SP 800-22 Randomness Tests (Adaptive P-Values & Pass/Fail Decisions) | Formal Cryptographic Randomness Evaluation |
@@ -310,7 +310,7 @@ Every button, radio toggle, slider, and popup control in **AFRL Studio v1.7** is
 | **Tab 2 & Feature Studio Modal** | **Open Feature Selection Studio (36 Suites)** | Launches the full 36-suite (`359`-column) feature extraction studio (optionally pre-filling Quick Launch CSV paths). |
 | **Feature Studio Modal** | **Select All** / **Clear All** & **6 Preset Buttons** (`AFRL`, `HEDGE`, `BFLCp`, `EnCoD`, `SOTA '26`, `All NIST`) | Bulk-toggles all suites or auto-selects exact literature column subsets without manual errors. |
 | **Feature Studio Modal** | **Browse CSV** / **Save As CSV** / **CPU Allocation Slider (`10%–100%`)** / **Start Feature Extraction** / **Cancel** | Chooses input fragments CSV, output features CSV, and worker core budget (`10%–100%` so desktop stays responsive), then starts or cancels extraction. |
-| **Tab 3: Detection Methods** | **5 Detection Method Radios** (`AFRL`, `HEDGE`, `EnCoD`, `DNN-BFLCp`, `Triumvir-Style`) | Selects the active detector, updates the method rule description, and reveals the **Model Setup** card for trainable classifiers. |
+| **Tab 3: Detection Methods** | **Detection Method Radios** (`AFRL`, `HEDGE`, `EnCoD`, `DNN-BFLCp`, `Triumvir-Style`, plus custom entries in `DETECTION_METHODS_REGISTRY`) | Dynamically renders each registered detector, updates the method rule description, and reveals the **Model Setup** card for trainable classifiers. |
 | **Tab 3: Detection Methods** | **Browse Model** & **Model Status** | Loads a saved `.npz` bundle (e.g., from `trained_models/`, or `.pth` for DNN-BFLCp) and displays architecture, scaler, and saved validation accuracy. |
 | **Tab 3: Detection Methods** | **Train Model** | Opens the **Neural Training Studio** modal to train a new model on your own Unencrypted (`0`) and Encrypted (`1`) CSVs. |
 | **Tab 3: Detection Methods** | **Browse CSV** / **Save As CSV** / **CPU Slider** / **Include column header** / **Run Detection Method (`0 / 1`)** | Picks target fragment CSV, output path, CPU budget, and optional header (e.g., `AFRL_encrypted`), then runs chunked parallel classification. |
@@ -363,7 +363,7 @@ All five detectors were evaluated on the held-out validation splits of **ITC-IT*
 
 ## Running Automated Tests
 
-AFRL Studio includes a pure-stdlib `unittest` regression and round-trip test suite covering Stage 1 slicing, Stage 2 any-length feature extraction (256 B / 512 B / 4096 B) and `sample_dataset.csv` verification, Stage 3 train/save/load/predict round-trips for EnCoD, DNN-BFLCp, and Triumvir-Style, and Stage 4 chunked CSV concatenation:
+AFRL Studio includes a pure-stdlib `unittest` regression and round-trip test suite (15 tests) covering Stage 1 slicing and edge-case guards, Stage 2 any-length feature extraction (256 B / 512 B / 4096 B), NIST finite p-value edge cases, and `sample_dataset.csv` verification, Stage 3 train/save/load/predict round-trips, dynamic `DETECTION_METHODS_REGISTRY` UI wiring, Stage 4 chunked CSV concatenation guards, and Python 3.9+ packaging hygiene:
 
 ```bash
 uv run python -m unittest discover -s tests -v

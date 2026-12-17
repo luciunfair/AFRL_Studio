@@ -235,7 +235,7 @@ def load_bflcp_model(model_path: str) -> dict:
                 "Please load the '.npz' weights file or train a new BFLCp model inside AFRL Studio."
             ) from exc
 
-        ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
+        ckpt = torch.load(model_path, map_location="cpu", weights_only=True)
         raw_state = ckpt.get("model_state_dict", ckpt)
         state = {k: v.detach().cpu().numpy().astype(np.float32) for k, v in raw_state.items() if hasattr(v, "detach")}
         if "network.1.weight" not in state:
@@ -364,7 +364,11 @@ def train_bflcp_model(
             return {"cancelled": True}
 
         X_test_raw, y_test = None, None
-        if test_unenc_csv and test_enc_csv and os.path.isfile(test_unenc_csv) and os.path.isfile(test_enc_csv):
+        if test_unenc_csv and test_enc_csv:
+            if not os.path.isfile(test_unenc_csv):
+                raise FileNotFoundError(f"Unencrypted test CSV not found: {test_unenc_csv}")
+            if not os.path.isfile(test_enc_csv):
+                raise FileNotFoundError(f"Encrypted test CSV not found: {test_enc_csv}")
             _notify(50, 100, "Stage 2/3: Extracting test evaluation features...", f"Elapsed: {fmt_hms(time.time() - t_start)}")
             tx0, tlen0 = load_bflcp_features_from_csv(test_unenc_csv, variant=variant, pool=pool_ctx, cancel_event=cancel_event)
             if tx0 is None:

@@ -41,7 +41,7 @@ for _sub in (
 ):
     sys.path.append(resource_path(_sub))
 
-from nn_utils import fast_count_lines, iter_uint8_csv_chunks
+from nn_utils import fast_count_lines, iter_uint8_csv_chunks, is_same_file_path
 from extract_whole_folder_fragments import extract_whole_folder_fragments
 from extract_each_file_fragments import extract_random_fragments_file, extract_random_fragments_file_random_pad
 from nist_suite import (
@@ -65,7 +65,6 @@ from SOTA_fspecials import (
     index_of_coincidence, generalized_entropies, serial_and_lag_autocorrelation,
     markov_bigram_features, byte_difference_features, recompression_ratios,
     haar_wavelet_detail_ratio, spectral_flatness_measure, structural_run_and_ascii,
-    SOTA_test,
 )
 from AFRL_fspecials import local_nibble_variance, AFRL_test
 from EnCoD_fspecials import (
@@ -736,7 +735,6 @@ ALL_FEATURE_KEYS = (
     + [k for k, _, _, _, _ in SOTA_SUITE_DEFS]
     + [k for _, k in AFRL_UI_ITEMS]
 )
-DISABLED_NIST_KEYS = set()
 
 PRESET_AFRL = {
     '3_1_approximate_entropy_test_success',
@@ -1001,6 +999,8 @@ def generate_feature_headers(dic_checklist):
 
 def parallel_feature_extraction_large_file(window, input_file_path, output_file_path, dic_checklist, cancel_event, chunk_size=200):
     try:
+        if is_same_file_path(input_file_path, output_file_path):
+            raise ValueError("Output CSV path cannot be the same as the input Fragments CSV.")
         num_cores = max(1, int(mp.cpu_count() * dic_checklist["-cpu-"] / 100))
         window.write_event_value('-THREAD-UPDATE-', (0, 100, 'Stage 1/2: Counting fragments...', 'Calculating...'))
         row_count = fast_count_lines(input_file_path)
@@ -1047,6 +1047,7 @@ def parallel_feature_extraction_large_file(window, input_file_path, output_file_
 DETECTION_METHODS_REGISTRY = {
     "AFRL": {
         "name": "AFRL Lightweight Statistical Framework (AET + FWT + RT + LNV)",
+        "ui_label": "AFRL Framework — Local Nibble Variance (LNV) & NIST Statistical Fusion (1 = Encrypted, 0 = Unencrypted)",
         "func": AFRL_test,
         "requires_model": False,
         "header": "AFRL_encrypted",
@@ -1058,6 +1059,7 @@ DETECTION_METHODS_REGISTRY = {
     },
     "HEDGE": {
         "name": "HEDGE Ensemble Detector (AppEn + BlockFreq + Cusum + Chi2 Abs & Conf)",
+        "ui_label": "HEDGE Detector — Chi-Square Absolute/Confidence Bands & NIST Ensemble (1 = Encrypted, 0 = Unencrypted)",
         "func": HEDGE_test,
         "requires_model": False,
         "header": "HEDGE_encrypted",
@@ -1069,8 +1071,11 @@ DETECTION_METHODS_REGISTRY = {
     },
     "EnCoD": {
         "name": "EnCoD Neural Network (Byte-Histogram MLP Classifier)",
+        "ui_label": "EnCoD Neural Network — Train on Unenc/Enc CSVs (Byte Histogram MLP) & Classify (1 / 0)",
         "func": None,
         "requires_model": True,
+        "supports_pth": False,
+        "min_batch": 1,
         "uses_pool": False,
         "loader": load_encod_model,
         "inspector": inspect_encod_model_summary,
@@ -1078,6 +1083,21 @@ DETECTION_METHODS_REGISTRY = {
         "trainer": train_encod_model,
         "default_model_file": "encod_model.npz",
         "header": "EnCoD_encrypted",
+        "train_ui": {
+            "arch_kwarg": "arch_name",
+            "passes_cpu_percent": False,
+            "arch_options": [
+                ("BinaryAll_SELU", ENCOD_ARCHITECTURES["BinaryAll_SELU"]["label"]),
+                ("BinarySingle_ReLU", ENCOD_ARCHITECTURES["BinarySingle_ReLU"]["label"]),
+            ],
+            "scaler_options": [
+                ("minmax", "MinMaxScaler [0, 2] (Fit strictly on Train Split — Paper Sect. 4.5)"),
+                ("fixed", "Fixed Scaling [0, 2] (2.0 × Byte PDF — Length-Invariant across fragment sizes)"),
+            ],
+            "defaults": ("60", "64", "0.001", "0.15", "15"),
+            "badge": "● Supervised Byte-Histogram Trainer",
+            "title": "EnCoD Neural Network — Training Studio",
+        },
         "description": (
             "EnCoD Classifier (De Gaspari et al.) — Train on Unencrypted (0) & Encrypted (1) CSVs, then Predict:\n"
             "  • Extracts 256-bin byte probability histograms with MinMax [0, 2] scaling and trains a SELU/ReLU MLP.\n"
@@ -1086,8 +1106,11 @@ DETECTION_METHODS_REGISTRY = {
     },
     "BFLCp": {
         "name": "DNN-BFLCp Classifier (BFD + DFT + LZ76 + Chi2 + Monte Carlo DNN)",
+        "ui_label": "DNN-BFLCp Classifier — Train on Unenc/Enc CSVs (BFD+DFT+LZ76+Chi2+MC DNN) & Classify (1 / 0)",
         "func": None,
         "requires_model": True,
+        "supports_pth": True,
+        "min_batch": 2,
         "uses_pool": True,
         "loader": load_bflcp_model,
         "inspector": inspect_bflcp_model_summary,
@@ -1095,6 +1118,21 @@ DETECTION_METHODS_REGISTRY = {
         "trainer": train_bflcp_model,
         "default_model_file": "bflcp_model.npz",
         "header": "BFLCp_encrypted",
+        "train_ui": {
+            "arch_kwarg": "variant",
+            "passes_cpu_percent": True,
+            "arch_options": [
+                ("BFLCp_270", BFLCP_VARIANTS["BFLCp_270"]["label"]),
+                ("BFLCp_268", BFLCP_VARIANTS["BFLCp_268"]["label"]),
+            ],
+            "scaler_options": [
+                ("standard", "StandardScaler (Zero Mean, Unit Variance — Paper Sect. 3.2, Fit on Train Only)"),
+                ("minmax", "MinMaxScaler [0, 2] (Fit strictly on Train Split)"),
+            ],
+            "defaults": ("60", "32", "0.001", "0.20", "15"),
+            "badge": "● 5-Layer BatchNorm+Dropout DNN Trainer",
+            "title": "DNN-BFLCp Classifier — Training Studio",
+        },
         "description": (
             "DNN-BFLCp Classifier (Skračić et al., 2023) — Train on Unencrypted (0) & Encrypted (1) CSVs, then Predict:\n"
             "  • Extracts BFD(256)+DFT(10)+LZ76+Chi2(+MC) features (268 or 270 dims), StandardScaler, and 5-hidden-layer BN+Dropout DNN.\n"
@@ -1103,8 +1141,11 @@ DETECTION_METHODS_REGISTRY = {
     },
     "Triumvir": {
         "name": "Triumvir-Style Multi-Modal Gated Ensemble (Pure NumPy/SciPy)",
+        "ui_label": "Triumvir-Style Ensemble — Multi-Modal Experts (Stat + Seq + Spatial/Spectral) + Gate & Classify (1 / 0)",
         "func": None,
         "requires_model": True,
+        "supports_pth": False,
+        "min_batch": 2,
         "uses_pool": True,
         "loader": load_triumvir_model,
         "inspector": inspect_triumvir_model_summary,
@@ -1112,6 +1153,21 @@ DETECTION_METHODS_REGISTRY = {
         "trainer": train_triumvir_model,
         "default_model_file": "triumvir_model.npz",
         "header": "Triumvir_encrypted",
+        "train_ui": {
+            "arch_kwarg": "variant",
+            "passes_cpu_percent": True,
+            "arch_options": [
+                ("Triumvir_Full", TRIUMVIR_VARIANTS["Triumvir_Full"]["label"]),
+                ("Triumvir_Fast", TRIUMVIR_VARIANTS["Triumvir_Fast"]["label"]),
+            ],
+            "scaler_options": [
+                ("standard", "StandardScaler (Zero Mean, Unit Variance — Fit strictly on Train Split)"),
+                ("minmax", "MinMaxScaler [0, 2] (Fit strictly on Train Split)"),
+            ],
+            "defaults": ("45", "64", "0.001", "0.20", "12"),
+            "badge": "● 3-Expert Multi-Modal Calibrated Gate Trainer",
+            "title": "Triumvir-Style Multi-Modal Ensemble — Training Studio",
+        },
         "description": (
             "Triumvir-Style Multi-Modal Ensemble (Statistical + Sequential + Spatial/Spectral Experts + Calibrated Gate):\n"
             "  • Extracts 305-dim (Full) or 302-dim (Fast) multi-modal features, trains 3 expert MLPs + temperature scaling + gating MLP.\n"
@@ -1121,12 +1177,36 @@ DETECTION_METHODS_REGISTRY = {
 }
 
 
-def detect_row_dispatch(row, method_key: str) -> int:
-    return int(DETECTION_METHODS_REGISTRY[method_key]["func"](row))
+def detection_method_radio_key(method_key: str) -> str:
+    return f"-DET-METHOD-{method_key}-"
+
+
+def build_detection_method_radios() -> list:
+    return [
+        [psg.Radio(
+            info.get("ui_label", info["name"]),
+            "DETECT_METHOD",
+            key=detection_method_radio_key(m_key),
+            default=(idx == 0),
+            enable_events=True,
+            background_color=BG_CARD,
+            font=FONT_BOLD,
+        )]
+        for idx, (m_key, info) in enumerate(DETECTION_METHODS_REGISTRY.items())
+    ]
+
+
+def resolve_selected_detection_method(vals: dict) -> str:
+    for m_key in DETECTION_METHODS_REGISTRY:
+        if vals.get(detection_method_radio_key(m_key)):
+            return m_key
+    return next(iter(DETECTION_METHODS_REGISTRY))
 
 
 def parallel_detection_large_file(window, input_file_path, output_file_path, method_key, cpu_percent, include_header, cancel_event, chunk_size=400, model_path=""):
     try:
+        if is_same_file_path(input_file_path, output_file_path):
+            raise ValueError("Output predictions CSV path cannot be the same as the input Fragments CSV.")
         method_info = DETECTION_METHODS_REGISTRY[method_key]
         requires_model = bool(method_info.get("requires_model", False))
         eff_chunk_size = 1000 if requires_model else chunk_size
@@ -1150,7 +1230,7 @@ def parallel_detection_large_file(window, input_file_path, output_file_path, met
         else:
             window.write_event_value('-THREAD-UPDATE-', (0, total_chunks, f'Stage 2/2: Running {method_key} across {num_cores} CPU cores...', 'Starting...'))
 
-        worker_fn = None if requires_model else partial(detect_row_dispatch, method_key=method_key)
+        worker_fn = None if requires_model else method_info["func"]
         mp_subchunk = max(1, eff_chunk_size // (num_cores * 2))
         pool = mp.Pool(processes=num_cores) if need_pool else None
 
@@ -1202,7 +1282,9 @@ def parallel_detection_large_file(window, input_file_path, output_file_path, met
 
 def parallel_neural_training_worker(window, method_key: str, train_cfg: dict, cancel_event):
     try:
-        trainer_fn = DETECTION_METHODS_REGISTRY[method_key]["trainer"]
+        method_info = DETECTION_METHODS_REGISTRY[method_key]
+        trainer_fn = method_info["trainer"]
+        train_ui = method_info.get("train_ui", {})
         kwargs = dict(
             unenc_train_csv=train_cfg["unenc_train"],
             enc_train_csv=train_cfg["enc_train"],
@@ -1218,10 +1300,10 @@ def parallel_neural_training_worker(window, method_key: str, train_cfg: dict, ca
             cancel_event=cancel_event,
             status_cb=lambda c, m, st, ts: window.write_event_value('-THREAD-UPDATE-', (c, m, st, ts)),
         )
-        if method_key == "EnCoD":
-            kwargs["arch_name"] = train_cfg["arch"]
-        else:
-            kwargs["variant"] = train_cfg["arch"]
+        arch_kwarg = train_ui.get("arch_kwarg", "variant")
+        if arch_kwarg:
+            kwargs[arch_kwarg] = train_cfg["arch"]
+        if train_ui.get("passes_cpu_percent", True):
             kwargs["cpu_percent"] = train_cfg.get("cpu_percent", 80)
 
         res = trainer_fn(**kwargs)
@@ -1309,10 +1391,9 @@ def run_fragment_extraction_workflow(mode, src_folder, frag_size_str, count_str,
         if ev == "Start":
             set_glass_button_disabled(win_prog, "-CNL-", False)
             set_glass_button_disabled(win_prog, "Start", True)
-            if fn(win_prog, src_folder, frag_size, frag_count, dst_file):
+            ok = fn(win_prog, src_folder, frag_size, frag_count, dst_file)
+            if ok and mode == "FOLDER_RANDOM":
                 psg.popup("Extraction Complete!", f"Fragments saved to: {dst_file}", title="Success")
-            else:
-                psg.popup("Cancelled", "Fragment extraction was stopped.", title="Cancelled")
             break
     win_prog.close()
 
@@ -1381,14 +1462,15 @@ def open_feature_extractor_studio(input_csv_path="", output_csv_path=""):
     cpu_slider.redraw()
 
     preset_map = {
-        "-PRESET-ALL-":   set(ALL_FEATURE_KEYS) - DISABLED_NIST_KEYS,
+        "-PRESET-ALL-":   set(ALL_FEATURE_KEYS),
         "-PRESET-NONE-":  set(),
         "-PRESET-AFRL-":  PRESET_AFRL,
         "-PRESET-HEDGE-": PRESET_HEDGE,
         "-PRESET-BFLCp-": PRESET_BFLCp,
         "-PRESET-ENCOD-": PRESET_ENCOD,
         "-PRESET-SOTA-":  PRESET_SOTA,
-        "-PRESET-NIST-":  {k for k in ALL_FEATURE_KEYS if k.split('_')[0].isdigit() and int(k.split('_')[0]) <= 15} - DISABLED_NIST_KEYS,
+        "-PRESET-NIST-":  {f"{num}_1_{base}_success" for num, base, _, _, _, _ in NIST_SUITE_DEFS}
+                          | {f"{num}_2_{base}_pvalue" for num, base, _, _, _, _ in NIST_SUITE_DEFS},
     }
 
     while True:
@@ -1401,8 +1483,7 @@ def open_feature_extractor_studio(input_csv_path="", output_csv_path=""):
         if event in preset_map:
             sel = preset_map[event]
             for k in ALL_FEATURE_KEYS:
-                if k not in DISABLED_NIST_KEYS:
-                    win_feat[k].update(value=(k in sel))
+                win_feat[k].update(value=(k in sel))
         elif event == "-RUN-STUDIO-":
             in_file = values.get("-FEAT-IN-", "").strip()
             out_file = values.get("-FEAT-OUT-", "").strip()
@@ -1411,6 +1492,9 @@ def open_feature_extractor_studio(input_csv_path="", output_csv_path=""):
                 continue
             if not out_file:
                 psg.popup_error("Please specify an output CSV file path.", title="Output Required")
+                continue
+            if is_same_file_path(in_file, out_file):
+                psg.popup_error("Output features CSV path cannot be the same as the input Fragments CSV.", title="Invalid Output Path")
                 continue
             if not any(values.get(k, False) for k in ALL_FEATURE_KEYS):
                 psg.popup_error("Please select at least one feature or preset to extract.", title="No Features Selected")
@@ -1463,30 +1547,19 @@ def open_neural_training_studio(method_key: str, default_model_path: str = "", c
         else os.path.join(os.path.abspath("."), "models", method_info["default_model_file"])
     )
 
-    if method_key == "EnCoD":
-        arch_opt1 = ("BinaryAll_SELU", ENCOD_ARCHITECTURES["BinaryAll_SELU"]["label"])
-        arch_opt2 = ("BinarySingle_ReLU", ENCOD_ARCHITECTURES["BinarySingle_ReLU"]["label"])
-        scl_opt1 = ("minmax", "MinMaxScaler [0, 2] (Fit strictly on Train Split — Paper Sect. 4.5)")
-        scl_opt2 = ("fixed", "Fixed Scaling [0, 2] (2.0 × Byte PDF — Length-Invariant across fragment sizes)")
-        def_epochs, def_batch, def_lr, def_val, def_pat = "60", "64", "0.001", "0.15", "15"
-        badge_txt = "● Supervised Byte-Histogram Trainer"
-        title_txt = "EnCoD Neural Network — Training Studio"
-    elif method_key == "BFLCp":
-        arch_opt1 = ("BFLCp_270", BFLCP_VARIANTS["BFLCp_270"]["label"])
-        arch_opt2 = ("BFLCp_268", BFLCP_VARIANTS["BFLCp_268"]["label"])
-        scl_opt1 = ("standard", "StandardScaler (Zero Mean, Unit Variance — Paper Sect. 3.2, Fit on Train Only)")
-        scl_opt2 = ("minmax", "MinMaxScaler [0, 2] (Fit strictly on Train Split)")
-        def_epochs, def_batch, def_lr, def_val, def_pat = "60", "32", "0.001", "0.20", "15"
-        badge_txt = "● 5-Layer BatchNorm+Dropout DNN Trainer"
-        title_txt = "DNN-BFLCp Classifier — Training Studio"
-    else:
-        arch_opt1 = ("Triumvir_Full", TRIUMVIR_VARIANTS["Triumvir_Full"]["label"])
-        arch_opt2 = ("Triumvir_Fast", TRIUMVIR_VARIANTS["Triumvir_Fast"]["label"])
-        scl_opt1 = ("standard", "StandardScaler (Zero Mean, Unit Variance — Fit strictly on Train Split)")
-        scl_opt2 = ("minmax", "MinMaxScaler [0, 2] (Fit strictly on Train Split)")
-        def_epochs, def_batch, def_lr, def_val, def_pat = "45", "64", "0.001", "0.20", "12"
-        badge_txt = "● 3-Expert Multi-Modal Calibrated Gate Trainer"
-        title_txt = "Triumvir-Style Multi-Modal Ensemble — Training Studio"
+    train_ui = method_info.get("train_ui", {})
+    arch_options = train_ui.get("arch_options", [("Default", f"{method_key} Default Architecture")])
+    arch_opt1 = arch_options[0]
+    arch_opt2 = arch_options[1] if len(arch_options) > 1 else arch_opt1
+    scaler_options = train_ui.get("scaler_options", [
+        ("standard", "StandardScaler (Zero Mean, Unit Variance — Fit on Train Only)"),
+        ("minmax", "MinMaxScaler [0, 2] (Fit strictly on Train Split)"),
+    ])
+    scl_opt1 = scaler_options[0]
+    scl_opt2 = scaler_options[1] if len(scaler_options) > 1 else scl_opt1
+    def_epochs, def_batch, def_lr, def_val, def_pat = train_ui.get("defaults", ("60", "64", "0.001", "0.20", "15"))
+    badge_txt = train_ui.get("badge", f"● {method_key} Pure-NumPy/SciPy Trainer")
+    title_txt = train_ui.get("title", f"{method_info['name']} — Training Studio")
 
     train_files_frame = psg.Frame(' 1. Training Dataset CSVs (Required) ', [
         [psg.Text("Unencrypted Train (0):", size=(20, 1), background_color=BG_CARD, font=FONT_BOLD),
@@ -1581,7 +1654,7 @@ def open_neural_training_studio(method_key: str, default_model_path: str = "", c
             if not model_out.lower().endswith(".npz"):
                 model_out += ".npz"
 
-            min_batch = 2 if method_key in ("BFLCp", "Triumvir") else 1
+            min_batch = int(method_info.get("min_batch", 1))
             try:
                 epochs = int(vals.get("-TR-EPOCHS-", def_epochs).strip())
                 batch_size = int(vals.get("-TR-BATCH-", def_batch).strip())
@@ -1674,6 +1747,9 @@ def run_detection_method_workflow(method_key, in_csv, out_csv, cpu_percent, incl
     if not out_csv:
         psg.popup_error("Please specify an output predictions CSV file.", title="Validation Error")
         return
+    if is_same_file_path(in_csv, out_csv):
+        psg.popup_error("Output predictions CSV path cannot be the same as the input Fragments CSV.", title="Invalid Output Path")
+        return
 
     win_prog = create_progress_modal(
         f"Encrypted Fragment Detector ({method_key})",
@@ -1724,6 +1800,9 @@ def run_csv_combine_workflow(axis_mode, csv1, csv2, has_header, dst_csv):
     if not dst_csv:
         psg.popup_error("Please select a destination file path for the merged CSV.", title="Validation Error")
         return
+    if is_same_file_path(csv1, dst_csv) or is_same_file_path(csv2, dst_csv):
+        psg.popup_error("Output CSV path cannot be the same as either input CSV file.", title="Invalid Output Path")
+        return
 
     title = "Combine CSVs Along Rows (Axis 0)" if axis_mode == "ROWS" else "Combine CSVs Along Columns (Axis 1)"
     subtitle = "Appending rows vertically..." if axis_mode == "ROWS" else "Merging feature columns side-by-side..."
@@ -1738,8 +1817,7 @@ def run_csv_combine_workflow(axis_mode, csv1, csv2, has_header, dst_csv):
             set_glass_button_disabled(win_prog, "-CNL-", False)
             set_glass_button_disabled(win_prog, "Start", True)
             fn = concatenate_rows_gui if axis_mode == "ROWS" else concatenate_columns_gui
-            if not fn(win_prog, [csv1, csv2], dst_csv, header=has_header):
-                psg.popup("Stopped", "CSV merge did not complete.", title="Stopped")
+            fn(win_prog, [csv1, csv2], dst_csv, header=has_header)
             break
     win_prog.close()
 
@@ -1836,21 +1914,14 @@ def build_main_window():
          make_glass_btn(reg, "-BTN-TRAIN-MODEL-", "Train Model", 136, 36, palette="indigo", parent_bg=BG_CARD, radius=9, font_size=11, icon="bolt", pad=(4, 4))],
     ], background_color=BG_CARD, title_color=ACCENT_CYAN, font=FONT_SECTION, expand_x=True, pad=(6, 4), relief=psg.RELIEF_FLAT)
 
+    first_method_key = next(iter(DETECTION_METHODS_REGISTRY))
     view_detect_layout = [
-        [psg.Frame(' 1. Select Encrypted Fragment Detection Method ', [
-            [psg.Radio("AFRL Framework — Local Nibble Variance (LNV) & NIST Statistical Fusion (1 = Encrypted, 0 = Unencrypted)",
-                       "DETECT_METHOD", key="-DET-METHOD-AFRL-", default=True, enable_events=True, background_color=BG_CARD, font=FONT_BOLD)],
-            [psg.Radio("HEDGE Detector — Chi-Square Absolute/Confidence Bands & NIST Ensemble (1 = Encrypted, 0 = Unencrypted)",
-                       "DETECT_METHOD", key="-DET-METHOD-HEDGE-", default=False, enable_events=True, background_color=BG_CARD, font=FONT_BOLD)],
-            [psg.Radio("EnCoD Neural Network — Train on Unenc/Enc CSVs (Byte Histogram MLP) & Classify (1 / 0)",
-                       "DETECT_METHOD", key="-DET-METHOD-ENCOD-", default=False, enable_events=True, background_color=BG_CARD, font=FONT_BOLD)],
-            [psg.Radio("DNN-BFLCp Classifier — Train on Unenc/Enc CSVs (BFD+DFT+LZ76+Chi2+MC DNN) & Classify (1 / 0)",
-                       "DETECT_METHOD", key="-DET-METHOD-BFLCP-", default=False, enable_events=True, background_color=BG_CARD, font=FONT_BOLD)],
-            [psg.Radio("Triumvir-Style Ensemble — Multi-Modal Experts (Stat + Seq + Spatial/Spectral) + Gate & Classify (1 / 0)",
-                       "DETECT_METHOD", key="-DET-METHOD-TRIUMVIR-", default=False, enable_events=True, background_color=BG_CARD, font=FONT_BOLD)],
-            [psg.Text(DETECTION_METHODS_REGISTRY["AFRL"]["description"], key="-DET-METHOD-DESC-", font=FONT_SUBTITLE, text_color=TEXT_MUTED, background_color=BG_CARD, pad=((26, 6), (4, 4)))],
-        ], background_color=BG_CARD, title_color=ACCENT_CYAN, font=FONT_SECTION, expand_x=True, pad=(6, 4), relief=psg.RELIEF_FLAT)],
-        [psg.pin(psg.Column([[det_model_frame]], key="-DET-MODEL-WRAP-", visible=False, expand_x=True, pad=(0, 0)))],
+        [psg.Frame(' 1. Select Encrypted Fragment Detection Method ',
+            build_detection_method_radios() + [
+                [psg.Text(DETECTION_METHODS_REGISTRY[first_method_key]["description"], key="-DET-METHOD-DESC-", font=FONT_SUBTITLE, text_color=TEXT_MUTED, background_color=BG_CARD, pad=((26, 6), (4, 4)))],
+            ],
+            background_color=BG_CARD, title_color=ACCENT_CYAN, font=FONT_SECTION, expand_x=True, pad=(6, 4), relief=psg.RELIEF_FLAT)],
+        [psg.pin(psg.Column([[det_model_frame]], key="-DET-MODEL-WRAP-", visible=bool(DETECTION_METHODS_REGISTRY[first_method_key].get("requires_model", False)), expand_x=True, pad=(0, 0)))],
         [psg.Frame(' 2. Input Fragments & Output Predictions CSV ', [
             [psg.Text("Fragments CSV:", size=(16, 1), background_color=BG_CARD, font=FONT_BOLD),
              psg.Input(key="-DET-IN-", readonly=True, disabled_readonly_background_color=BG_INPUT, disabled_readonly_text_color=TEXT_PRIMARY, expand_x=True),
@@ -1859,7 +1930,7 @@ def build_main_window():
              psg.Input(key="-DET-OUT-", readonly=True, disabled_readonly_background_color=BG_INPUT, disabled_readonly_text_color=TEXT_PRIMARY, expand_x=True),
              make_glass_btn(reg, "-SAV-DET-OUT-", "Save As CSV", 156, 36, palette="smoked", parent_bg=BG_CARD, radius=9, font_size=11, icon="save", pad=(6, 4), btn_kind="save")],
             make_cpu_slider_row("-DET-CPU-", "-DET-CPU-BADGE-", default_val=80, bg_hex=BG_CARD),
-            [psg.Checkbox("Include column header ('AFRL_encrypted') in output CSV", default=False, key="-DET-HEADER-", background_color=BG_CARD, font=FONT_BOLD, pad=((6, 0), (4, 4)))]
+            [psg.Checkbox(f"Include column header ('{DETECTION_METHODS_REGISTRY[first_method_key]['header']}') in output CSV", default=False, key="-DET-HEADER-", background_color=BG_CARD, font=FONT_BOLD, pad=((6, 0), (4, 4)))]
         ], background_color=BG_CARD, title_color=ACCENT_CYAN, font=FONT_SECTION, expand_x=True, pad=(6, 4), relief=psg.RELIEF_FLAT)],
         [psg.VPush()],
         [psg.Push(), make_glass_btn(reg, "-BTN-RUN-DET-", "Run Detection Method  (0 / 1)", 320, 46, palette="emerald", parent_bg=BG_MAIN, radius=12, font_size=13, icon="shield", pad=(8, 8)), psg.Push()],
@@ -1959,25 +2030,15 @@ def main():
         if target_idx == 3 and hasattr(window, "_det_cpu_slider"):
             window._det_cpu_slider.redraw()
 
-    saved_model_paths = {"EnCoD": "", "BFLCp": "", "Triumvir": ""}
-
-    def _get_selected_detection_method(vals):
-        if vals.get("-DET-METHOD-HEDGE-"):
-            return "HEDGE"
-        if vals.get("-DET-METHOD-ENCOD-"):
-            return "EnCoD"
-        if vals.get("-DET-METHOD-BFLCP-"):
-            return "BFLCp"
-        if vals.get("-DET-METHOD-TRIUMVIR-"):
-            return "Triumvir"
-        return "AFRL"
+    saved_model_paths = {k: "" for k, info in DETECTION_METHODS_REGISTRY.items() if info.get("requires_model")}
+    det_radio_keys = {detection_method_radio_key(k) for k in DETECTION_METHODS_REGISTRY}
 
     def _refresh_det_model_status(method_key: str, mpath: str):
         info = DETECTION_METHODS_REGISTRY.get(method_key, {})
         if not info.get("requires_model"):
             return
         if not mpath:
-            ext_hint = ".npz/.pth" if method_key == "BFLCp" else ".npz"
+            ext_hint = ".npz/.pth" if info.get("supports_pth") else ".npz"
             window["-DET-MODEL-STATUS-"].update(
                 f"No trained {method_key} model loaded — click 'Train Model' or browse a {ext_hint} file",
                 text_color=ACCENT_AMBER,
@@ -2020,8 +2081,8 @@ def main():
                 input_csv_path=values.get("-QUICK-FEAT-IN-", "").strip(),
                 output_csv_path=values.get("-QUICK-FEAT-OUT-", "").strip(),
             )
-        elif event in ("-DET-METHOD-AFRL-", "-DET-METHOD-HEDGE-", "-DET-METHOD-ENCOD-", "-DET-METHOD-BFLCP-", "-DET-METHOD-TRIUMVIR-"):
-            sel_method = _get_selected_detection_method(values)
+        elif event in det_radio_keys:
+            sel_method = resolve_selected_detection_method(values)
             info = DETECTION_METHODS_REGISTRY[sel_method]
             window["-DET-METHOD-DESC-"].update(info["description"])
             window["-DET-HEADER-"].update(text=f"  Include column header ('{info['header']}') in output CSV")
@@ -2033,13 +2094,13 @@ def main():
                 _refresh_det_model_status(sel_method, restored_path)
             window.refresh()
         elif event == "-DET-MODEL-PATH-":
-            sel_method = _get_selected_detection_method(values)
+            sel_method = resolve_selected_detection_method(values)
             mpath = values.get("-DET-MODEL-PATH-", "").strip()
             if sel_method in saved_model_paths:
                 saved_model_paths[sel_method] = mpath
             _refresh_det_model_status(sel_method, mpath)
         elif event == "-BTN-TRAIN-MODEL-":
-            sel_method = _get_selected_detection_method(values)
+            sel_method = resolve_selected_detection_method(values)
             if DETECTION_METHODS_REGISTRY[sel_method].get("requires_model"):
                 trained_path = open_neural_training_studio(
                     sel_method,
@@ -2051,7 +2112,7 @@ def main():
                     window["-DET-MODEL-PATH-"].update(trained_path)
                     _refresh_det_model_status(sel_method, trained_path)
         elif event == '-BTN-RUN-DET-':
-            method_key = _get_selected_detection_method(values)
+            method_key = resolve_selected_detection_method(values)
             model_path = values.get("-DET-MODEL-PATH-", "").strip()
             in_csv = values.get("-DET-IN-", "").strip()
             out_csv = values.get("-DET-OUT-", "").strip()

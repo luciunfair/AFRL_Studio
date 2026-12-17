@@ -142,46 +142,26 @@ def save_encod_model(
 
 
 def load_encod_model(model_path: str) -> dict:
-    """Loads a trained EnCoD model (.npz or .pth if PyTorch is installed)."""
+    """Loads a trained EnCoD model (.npz bundle)."""
     if not model_path or not os.path.isfile(model_path):
         raise FileNotFoundError(f"EnCoD model file not found: {model_path}")
 
     ext = os.path.splitext(model_path)[1].lower()
-    if ext == ".pth":
-        try:
-            import torch
-        except ImportError as exc:
-            raise RuntimeError(
-                "Loading '.pth' checkpoints requires PyTorch, which is not installed in this environment.\n"
-                "Please load the '.npz' weights file or train a new EnCoD model inside AFRL Studio."
-            ) from exc
+    if ext != ".npz":
+        raise ValueError(f"EnCoD models must be loaded from '.npz' bundles (got '{ext}'): {model_path}")
+    with np.load(model_path, allow_pickle=False) as data:
+        if "method" in data and str(data["method"].item()) != "EnCoD":
+            raise ValueError(f"Selected model is '{data['method'].item()}', not an EnCoD model.")
+        if "fc1.weight" not in data:
+            raise ValueError(f"Invalid EnCoD model file (missing fc1.weight): {model_path}")
 
-        ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
-        raw_state = ckpt.get("model_state_dict", ckpt)
-        state = {k: v.detach().cpu().numpy().astype(np.float32) for k, v in raw_state.items() if hasattr(v, "detach")}
-        if "fc1.weight" not in state:
-            raise ValueError(f"This .pth file is not a valid EnCoD checkpoint: {model_path}")
-
-        arch = str(ckpt.get("arch", "BinaryAll_SELU" if "fc5.weight" in state else "BinarySingle_ReLU"))
-        scaler_mode = str(ckpt.get("scaler_mode", "minmax"))
-        scale_vec = np.asarray(ckpt.get("scaler_scale", np.full(256, 2.0)), dtype=np.float32)
-        min_vec = np.asarray(ckpt.get("scaler_min", np.zeros(256)), dtype=np.float32)
-        frag_len = int(ckpt.get("fragment_length", 0))
-        best_val_acc = float(ckpt.get("best_val_acc", 0.0))
-    else:
-        with np.load(model_path, allow_pickle=False) as data:
-            if "method" in data and str(data["method"].item()) != "EnCoD":
-                raise ValueError(f"Selected model is '{data['method'].item()}', not an EnCoD model.")
-            if "fc1.weight" not in data:
-                raise ValueError(f"Invalid EnCoD model file (missing fc1.weight): {model_path}")
-
-            state = {k: np.asarray(data[k], dtype=np.float32) for k in data.files if k.startswith("fc")}
-            arch = str(data["arch"].item()) if "arch" in data else ("BinaryAll_SELU" if "fc5.weight" in state else "BinarySingle_ReLU")
-            scaler_mode = str(data["scaler_mode"].item()) if "scaler_mode" in data else "minmax"
-            scale_vec = np.asarray(data["scaler_scale"], dtype=np.float32) if "scaler_scale" in data else np.full(256, 2.0, dtype=np.float32)
-            min_vec = np.asarray(data["scaler_min"], dtype=np.float32) if "scaler_min" in data else np.zeros(256, dtype=np.float32)
-            frag_len = int(data["fragment_length"].item()) if "fragment_length" in data else 0
-            best_val_acc = float(data["best_val_acc"].item()) if "best_val_acc" in data else 0.0
+        state = {k: np.asarray(data[k], dtype=np.float32) for k in data.files if k.startswith("fc")}
+        arch = str(data["arch"].item()) if "arch" in data else ("BinaryAll_SELU" if "fc5.weight" in state else "BinarySingle_ReLU")
+        scaler_mode = str(data["scaler_mode"].item()) if "scaler_mode" in data else "minmax"
+        scale_vec = np.asarray(data["scaler_scale"], dtype=np.float32) if "scaler_scale" in data else np.full(256, 2.0, dtype=np.float32)
+        min_vec = np.asarray(data["scaler_min"], dtype=np.float32) if "scaler_min" in data else np.zeros(256, dtype=np.float32)
+        frag_len = int(data["fragment_length"].item()) if "fragment_length" in data else 0
+        best_val_acc = float(data["best_val_acc"].item()) if "best_val_acc" in data else 0.0
 
     mlp = build_encod_mlp(arch)
     mlp.load_state(state)
@@ -260,11 +240,15 @@ def train_encod_model(
     if x1 is None:
         return {"cancelled": True}
 
+    if len0 != len1:
+        raise ValueError(
+            f"Unencrypted ({len0}B) and Encrypted ({len1}B) training fragment lengths must match for EnCoD."
+        )
     X_all = np.vstack([x0, x1]).astype(np.float32, copy=False)
     y_all = np.concatenate([np.zeros(len(x0), dtype=np.int64), np.ones(len(x1), dtype=np.int64)])
     if len(X_all) < 2:
         raise ValueError("Need at least 2 total training fragments to split train/validation sets.")
-    frag_len = len0 if len0 == len1 else 0
+    frag_len = len0
     del x0, x1
 
     X_train_raw, X_val_raw, y_train, y_val = stratified_split(X_all, y_all, val_ratio=val_ratio, seed=seed)
@@ -276,14 +260,22 @@ def train_encod_model(
     del X_train_raw, X_val_raw
 
     X_test, y_test = None, None
-    if test_unenc_csv and test_enc_csv and os.path.isfile(test_unenc_csv) and os.path.isfile(test_enc_csv):
+    if test_unenc_csv and test_enc_csv:
+        if not os.path.isfile(test_unenc_csv):
+            raise FileNotFoundError(f"Unencrypted test CSV not found: {test_unenc_csv}")
+        if not os.path.isfile(test_enc_csv):
+            raise FileNotFoundError(f"Encrypted test CSV not found: {test_enc_csv}")
         _notify(50, 100, "Stage 2/3: Loading test evaluation CSVs...", f"Elapsed: {fmt_hms(time.time() - t_start)}")
-        tx0, _ = load_histograms_from_csv(test_unenc_csv, cancel_event=cancel_event)
+        tx0, tlen0 = load_histograms_from_csv(test_unenc_csv, cancel_event=cancel_event)
         if tx0 is None:
             return {"cancelled": True}
-        tx1, _ = load_histograms_from_csv(test_enc_csv, cancel_event=cancel_event)
+        tx1, tlen1 = load_histograms_from_csv(test_enc_csv, cancel_event=cancel_event)
         if tx1 is None:
             return {"cancelled": True}
+        if tlen0 != len0 or tlen1 != len0:
+            raise ValueError(
+                f"Test fragment lengths ({tlen0}B, {tlen1}B) must match training fragment length ({len0}B)."
+            )
         X_test = apply_scaler(np.vstack([tx0, tx1]).astype(np.float32, copy=False), scale_vec, min_vec)
         y_test = np.concatenate([np.zeros(len(tx0), dtype=np.int64), np.ones(len(tx1), dtype=np.int64)])
 

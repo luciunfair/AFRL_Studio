@@ -25,30 +25,52 @@ def concatenate_rows_gui(window: psg.Window, file_list: List[str], output_file: 
             psg.popup_error("Error: Please select at least two CSV files to combine.")
             return False
 
+        out_abs = os.path.normcase(os.path.abspath(output_file))
+        if any(os.path.normcase(os.path.abspath(fp)) == out_abs for fp in file_list):
+            psg.popup_error("Error: Output CSV path cannot be the same as any input CSV file.", title="Invalid Output Path")
+            return False
+
         read_header_arg = 0 if header else None
-        window['-STATUS-'].update('Counting rows across input CSV files...')
+        window['-STATUS-'].update('Validating schemas & counting rows across input CSV files...')
         window['-PROGRESS-'].update(0, max=100)
         window.refresh()
 
         total_rows = 0
+        expected_cols = None
         for fpath in file_list:
             with open(fpath, 'r', encoding='utf-8', errors='ignore') as f:
-                cnt = sum(1 for _ in f)
+                cnt = sum(1 for line in f if line.strip())
                 if header and cnt > 0:
                     cnt -= 1
                 total_rows += max(0, cnt)
+            try:
+                sample_df = pd.read_csv(fpath, nrows=1, sep=sep, header=read_header_arg, dtype=str)
+            except pd.errors.EmptyDataError:
+                continue
+            col_cnt = sample_df.shape[1]
+            if expected_cols is None:
+                expected_cols = col_cnt
+            elif col_cnt != expected_cols:
+                psg.popup_error(
+                    f"Column Count Mismatch!\nFile '{os.path.basename(fpath)}' has {col_cnt} columns, "
+                    f"expected {expected_cols} columns.",
+                    title="Merge Error"
+                )
+                return False
 
         total_batches = max(1, (total_rows + chunk_size - 1) // chunk_size)
         window['-PROGRESS-'].update(0, max=total_batches)
 
         start_time = time.time()
         first_write = True
-        expected_cols = None
         batch_idx = 0
 
         with open(output_file, 'w', newline='', encoding='utf-8') as f_out:
             for file_idx, fpath in enumerate(file_list):
-                reader = pd.read_csv(fpath, chunksize=chunk_size, sep=sep, header=read_header_arg, dtype=str)
+                try:
+                    reader = pd.read_csv(fpath, chunksize=chunk_size, sep=sep, header=read_header_arg, dtype=str)
+                except pd.errors.EmptyDataError:
+                    continue
                 for chunk in reader:
                     event, _ = window.read(timeout=0)
                     if event in (psg.WIN_CLOSED, '-CNL-'):
@@ -99,6 +121,11 @@ def concatenate_columns_gui(window: psg.Window, file_list: List[str], output_fil
             psg.popup_error("Error: Please select at least two CSV files to combine.")
             return False
 
+        out_abs = os.path.normcase(os.path.abspath(output_file))
+        if any(os.path.normcase(os.path.abspath(fp)) == out_abs for fp in file_list):
+            psg.popup_error("Error: Output CSV path cannot be the same as any input CSV file.", title="Invalid Output Path")
+            return False
+
         read_header_arg = 0 if header else None
         window['-STATUS-'].update('Validating row counts across files...')
         window['-PROGRESS-'].update(0, max=100)
@@ -107,7 +134,7 @@ def concatenate_columns_gui(window: psg.Window, file_list: List[str], output_fil
         row_counts = []
         for fpath in file_list:
             with open(fpath, 'r', encoding='utf-8', errors='ignore') as f:
-                cnt = sum(1 for _ in f)
+                cnt = sum(1 for line in f if line.strip())
                 if header and cnt > 0:
                     cnt -= 1
                 row_counts.append(cnt)

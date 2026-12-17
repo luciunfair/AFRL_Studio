@@ -4,186 +4,123 @@ import csv
 import time
 import FreeSimpleGUI as psg
 
+
 def format_time(seconds):
     """Formats seconds into an HH:MM:SS string."""
     if seconds is None or seconds < 0:
         return "Calculating..."
-    
+
     hours = int(seconds // 3600)
     minutes = int((seconds % 3600) // 60)
     seconds = int(seconds % 60)
-    
+
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
-def extract_random_fragments_file(window, folder_path, fragment_size, num_fragments, dest_csv):
-    total_small_frag = 0
 
-    # Open the destination CSV file in write mode
+def _extract_per_file(window, folder_path, fragment_size, num_fragments, dest_csv, pad_small_files: bool) -> bool:
+    """Extracts up to `num_fragments` random L-byte chunks from each regular file in `folder_path`.
+
+    When `pad_small_files` is True, files strictly smaller than `fragment_size` are padded to
+    `fragment_size` with uniform random bytes. Trailing remainder bytes of files >= `fragment_size`
+    are never padded so multi-block unencrypted files are never contaminated with random bytes.
+    """
+    dest_abs = os.path.normcase(os.path.abspath(dest_csv))
+    try:
+        entries = os.listdir(folder_path)
+    except OSError as e:
+        psg.popup_error(f"Cannot list source folder '{folder_path}': {e}")
+        return False
+
+    regular_files = [
+        fn for fn in entries
+        if os.path.isfile(os.path.join(folder_path, fn))
+        and os.path.normcase(os.path.abspath(os.path.join(folder_path, fn))) != dest_abs
+    ]
+    total_files = len(regular_files)
+    if total_files == 0:
+        psg.popup_error("No regular files found in the selected source folder.")
+        return False
+
+    skipped_files = 0
+    processed_files = 0
+    fragments_written = 0
+
+    window['-STATUS-'].update(f'Scanning {total_files} files ({num_fragments} fragments/file)...')
+    window['-PROGRESS-'].update(0, max=total_files)
+    start_time = time.time()
+
     with open(dest_csv, 'w', newline='') as csvfile:
-        
-        # Create a csv writer object
         csv_writer = csv.writer(csvfile)
-        
-        # Iterate through all files in the specified folder
-        folder_path_adrs = os.listdir(folder_path)
-        
-        total_fragments = num_fragments * len(folder_path_adrs)
-        window['-STATUS-'].update(f'Writing {total_fragments} fragments...')
-        window['-PROGRESS-'].update(0, max=total_fragments) # Reset progress bar for the second stage
-        
-        fragments_written = 0
-        start_time = time.time()
-        for i, filename in enumerate(folder_path_adrs):
+        for i, filename in enumerate(regular_files):
             file_path = os.path.join(folder_path, filename)
             event, _ = window.read(timeout=0)
             if event in (psg.WIN_CLOSED, '-CNL-'):
-                psg.popup("Cancelled", "The process was cancelled by the user during Stage .")
+                psg.popup("Cancelled", "The process was cancelled by the user during per-file extraction.")
                 return False
-            # Check if it's a file and not a directory
-            if os.path.isfile(file_path):
-                try:
-                    with open(file_path, 'rb') as file:
-                        # Read the entire file content
-                        file_content = file.read()
-                        
-                        # Check if the file is large enough for at least one full fragment
-                        if len(file_content) < fragment_size:
-                            print(f"Skipping small file (less than {fragment_size} bytes): {file_path}")
-                            total_small_frag += 1
-                            continue # Move to the next file
 
-                        # Split the content into chunks of fragment_size
-                        # Note: This list comprehension can still be memory intensive for very large files.
-                        # For extremely large files, a generator approach might be better.
-                        chunks = [file_content[i:i + fragment_size] for i in range(0, len(file_content) - fragment_size, fragment_size)]
-                        
-                        # Ensure there are enough chunks to select from
-                        if len(chunks) >= num_fragments:
-                            # Select random chunks
-                            selected_chunks = random.sample(chunks, num_fragments)
-                            
-                            # Process each chunk and write it to the CSV immediately
-                            for chunk in selected_chunks:
-                                decimal_values = list(chunk)  # Convert bytes to a list of integers
-                                csv_writer.writerow(decimal_values) # Write the row directly to the CSV
-                        else:
-                            #print(f"File too small to extract {num_fragments} fragments: {file_path}")
-                            total_small_frag += 1
-                            
-                        fragments_written += num_fragments
-                        # Update GUI periodically to avoid slowdown
+            try:
+                with open(file_path, 'rb') as file:
+                    file_content = file.read()
 
-                        elapsed_time = time.time() - start_time
-                        progress_percent = fragments_written / total_fragments
-                        etr = (elapsed_time / progress_percent) - elapsed_time if progress_percent > 0 else None
-                        
-                        window['-PROGRESS-'].update(fragments_written)
-                        window['-STATUS-'].update(f'Writing fragment {fragments_written} of {total_fragments}')
-                        window['-TIME-'].update(f"Elapsed: {format_time(elapsed_time)} | ETR: {format_time(etr)}")
-                        
-                except Exception as e:
-                    psg.popup_error(f"Error processing file {file_path}: {e}")
-                    return False
+                n_bytes = len(file_content)
+                if n_bytes == 0:
+                    skipped_files += 1
+                    chunks = []
+                elif n_bytes < fragment_size:
+                    if pad_small_files:
+                        pad_len = fragment_size - n_bytes
+                        padding = bytes(random.randint(0, 255) for _ in range(pad_len))
+                        chunks = [file_content + padding]
+                    else:
+                        skipped_files += 1
+                        chunks = []
+                else:
+                    chunks = [
+                        file_content[offset:offset + fragment_size]
+                        for offset in range(0, n_bytes - fragment_size + 1, fragment_size)
+                    ]
+
+                if len(chunks) >= num_fragments:
+                    selected_chunks = random.sample(chunks, num_fragments)
+                    for chunk in selected_chunks:
+                        csv_writer.writerow(list(chunk))
+                    fragments_written += len(selected_chunks)
+                    processed_files += 1
+                elif n_bytes >= fragment_size:
+                    skipped_files += 1
+                elif pad_small_files and n_bytes > 0:
+                    skipped_files += 1
+
+                elapsed_time = time.time() - start_time
+                progress_percent = (i + 1) / float(total_files)
+                etr = (elapsed_time / progress_percent) - elapsed_time if progress_percent > 0 else None
+                window['-PROGRESS-'].update(i + 1)
+                window['-STATUS-'].update(
+                    f'File {i + 1}/{total_files} — wrote {fragments_written} fragments'
+                )
+                window['-TIME-'].update(f"Elapsed: {format_time(elapsed_time)} | ETR: {format_time(etr)}")
+
+            except Exception as e:
+                psg.popup_error(f"Error processing file {file_path}: {e}")
+                return False
 
     window['-STATUS-'].update('Completed successfully!')
-    window['-PROGRESS-'].update(total_fragments) # Fill the bar at the end
+    window['-PROGRESS-'].update(total_files)
     window['-TIME-'].update(f"Total Time: {format_time(time.time() - start_time)}")
-    psg.popup(f"Total files too small to process: {total_small_frag} out of {total_fragments}")
+    psg.popup(
+        "Extraction Complete!",
+        f"Extracted {fragments_written} fragments from {processed_files} files to:\n{dest_csv}\n\n"
+        f"Files skipped (too small for {num_fragments} x {fragment_size}B): {skipped_files} out of {total_files} files.",
+        title="Success",
+    )
     return True
+
+
+def extract_random_fragments_file(window, folder_path, fragment_size, num_fragments, dest_csv):
+    """Extracts random fixed-size fragments from each file in `folder_path`."""
+    return _extract_per_file(window, folder_path, fragment_size, num_fragments, dest_csv, pad_small_files=False)
+
 
 def extract_random_fragments_file_random_pad(window, folder_path, fragment_size, num_fragments, dest_csv):
-    """
-    Extracts random fragments from files, pads the last fragment if necessary,
-    and writes each fragment's decimal values directly to a CSV file.
-    """
-    files_too_small = 0
-
-    # Open the destination CSV file once in write mode
-    with open(dest_csv, 'w', newline='') as csvfile:
-        # Create a writer object to handle CSV formatting
-        csv_writer = csv.writer(csvfile)
-        
-        # Iterate through all files in the specified folder
-        folder_path_adrs = os.listdir(folder_path)
-        
-        total_fragments = num_fragments * len(folder_path_adrs)
-        window['-STATUS-'].update(f'Writing {total_fragments} fragments...')
-        window['-PROGRESS-'].update(0, max=total_fragments) # Reset progress bar for the second stage
-        
-        fragments_written = 0
-        start_time = time.time()
-        # Iterate through all files in the specified folder
-        for filename in folder_path_adrs:
-            file_path = os.path.join(folder_path, filename)
-            event, _ = window.read(timeout=0)
-            if event in (psg.WIN_CLOSED, '-CNL-'):
-                psg.popup("Cancelled", "The process was cancelled by the user during Stage .")
-                return False
-            # Ensure it's a file, not a directory
-            if os.path.isfile(file_path):
-                try:
-                    with open(file_path, 'rb') as file:
-                        file_content = file.read()
-                        
-                        # Skip empty files
-                        if not file_content:
-                            print(f"Skipping empty file: {filename}")
-                            continue
-
-                        # --- Process file into chunks with padding ---
-                        chunks = []
-                        for i in range(0, len(file_content), fragment_size):
-                            chunk = file_content[i:i + fragment_size]
-                            # Pad the chunk if it's smaller than the desired size
-                            if len(chunk) < fragment_size:
-                                padding_needed = fragment_size - len(chunk)
-                                # Generate random bytes for padding
-                                padding = bytes(random.randint(0, 255) for _ in range(padding_needed))
-                                chunk += padding
-                            chunks.append(chunk)
-                        # ---------------------------------------------
-                        
-                        # Ensure there are enough chunks to select from
-                        if len(chunks) >= num_fragments:
-                            # Select random chunks from the list
-                            selected_chunks = random.sample(chunks, num_fragments)
-                            
-                            # Convert each selected chunk and write it to the CSV immediately
-                            for chunk in selected_chunks:
-                                decimal_values = list(chunk)  # Convert bytes to a list of integers
-                                csv_writer.writerow(decimal_values) # ✨ Write the row directly to the file
-                        else:
-                            # This case is less likely with padding, but possible if num_fragments > 1 for a small file
-                            #print(f"Not enough chunks ({len(chunks)}) in {filename} to select {num_fragments}.")
-                            files_too_small += 1
-                        
-                        fragments_written += num_fragments
-                        # Update GUI periodically to avoid slowdown
-
-                        elapsed_time = time.time() - start_time
-                        progress_percent = fragments_written / total_fragments
-                        etr = (elapsed_time / progress_percent) - elapsed_time if progress_percent > 0 else None
-                        
-                        window['-PROGRESS-'].update(fragments_written)
-                        window['-STATUS-'].update(f'Writing fragment {fragments_written} of {total_fragments}')
-                        window['-TIME-'].update(f"Elapsed: {format_time(elapsed_time)} | ETR: {format_time(etr)}")
-                except Exception as e:
-                    psg.popup_error(f"Error processing file {file_path}: {e}")
-                    return False
-    
-    window['-STATUS-'].update('Completed successfully!')
-    window['-PROGRESS-'].update(total_fragments) # Fill the bar at the end
-    window['-TIME-'].update(f"Total Time: {format_time(time.time() - start_time)}")
-    psg.popup(f"Total files too small to process: {files_too_small} out of {total_fragments}")
-    return True
-
-# --- Example Usage ---
-# Create a dummy folder and files for testing
-# if not os.path.exists('test_folder_padded'):
-#     os.makedirs('test_folder_padded')
-# with open('test_folder_padded/file1.bin', 'wb') as f:
-#     f.write(os.urandom(20000)) # Will create 2 full chunks and 1 padded chunk
-# with open('test_folder_padded/file2.bin', 'wb') as f:
-#     f.write(os.urandom(5000))  # Will create 1 padded chunk
-#
-# extract_random_fragments_random_pad('test_folder_padded', num_fragments=1)
+    """Extracts random fragments per file, padding files smaller than `fragment_size` to `L`."""
+    return _extract_per_file(window, folder_path, fragment_size, num_fragments, dest_csv, pad_small_files=True)

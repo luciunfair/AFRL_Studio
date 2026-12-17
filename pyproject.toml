@@ -42,8 +42,6 @@ dependencies = [
     "Pillow>=10.2.0",
     "FreeSimpleGUI>=5.1.0",
     "scipy>=1.10.0",
-    "dask[dataframe]>=2024.1.0",
-    "fsspec>=2024.1.0",
 ]
 
 [project.optional-dependencies]
@@ -88,6 +86,7 @@ include = [
     "/icons/**",
     "/sample_dataset/**",
     "/output_sample/**",
+    "/trained_models/**",
     "/tests/**",
 ]
 exclude = [

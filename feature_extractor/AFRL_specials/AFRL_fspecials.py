@@ -22,7 +22,7 @@ def _afrl_approximate_entropy_from_bits(bits: np.ndarray):
         phi_m.append(float(np.sum(ci * np.log(ci / 10.0))))
 
     appen_m = phi_m[0] - phi_m[1]
-    chisq = 2.0 * n * (math.log(2.0) - appen_m)
+    chisq = max(0.0, 2.0 * n * (math.log(2.0) - appen_m))
     p = float(gammaincc(1 << (m - 1), chisq / 2.0))
     return (p >= 0.01, p)
 
@@ -62,28 +62,14 @@ def _afrl_runs_from_bits(bits: np.ndarray):
     return (p >= 0.01, p)
 
 
-def local_nibble_variance(byte_data, window_size=64, overlap_size=32, threshold=46.98):
-    """
-    Local Nibble Variance (LNV) — Algorithm 1 of:
-    'AFRL: A Lightweight Statistical Framework for Real-Time Detection of Encrypted File Fragments'
-    (Alireza Aliaskari Hosseinabadi and Mehdi Teimouri, University of Tehran).
-
-    Parameters:
-      - window_size (l): 64 bytes (E = 2l / 16 = 8 >= 5, satisfying Cochran's rule)
-      - overlap_size (s): 32 bytes (50% overlap; |W| = floor((n - l) / s) + 1)
-      - threshold: 46.98 (95% confidence level; LNV <= 46.98 -> Encrypted [1])
-
-    Returns: (success: bool, lnv_stat: float, None)
-    """
+def compute_nibble_window_chi2(byte_data, window_size=64, overlap_size=32) -> np.ndarray:
+    """Compute per-window nibble chi-square uniformity scores for sliding 64-byte windows."""
     data = np.asarray(byte_data, dtype=np.uint8)
     n_bytes = data.size
     if n_bytes < window_size or overlap_size <= 0:
-        return (False, 0.0, None)
+        return np.empty(0, dtype=np.float64)
 
     n_windows = (n_bytes - window_size) // overlap_size + 1
-    if n_windows < 2:
-        return (False, 0.0, None)
-
     stride = data.strides[0]
     windows = np.lib.stride_tricks.as_strided(
         data, shape=(n_windows, window_size), strides=(stride * overlap_size, stride)
@@ -98,7 +84,26 @@ def local_nibble_variance(byte_data, window_size=64, overlap_size=32, threshold=
         minlength=n_windows * 16
     ).reshape(n_windows, 16)
 
-    chi2_scores = np.sum(((counts - expected) ** 2) / expected, axis=1)
+    return np.sum(((counts - expected) ** 2) / expected, axis=1)
+
+
+def local_nibble_variance(byte_data, window_size=64, overlap_size=32, threshold=46.98):
+    """
+    Local Nibble Variance (LNV) — Algorithm 1 of:
+    'AFRL: A Lightweight Statistical Framework for Real-Time Detection of Encrypted File Fragments'
+    (Alireza Aliaskari Hosseinabadi and Mehdi Teimouri, University of Tehran).
+
+    Parameters:
+      - window_size (l): 64 bytes (E = 2l / 16 = 8 >= 5, satisfying Cochran's rule)
+      - overlap_size (s): 32 bytes (50% overlap; |W| = floor((n - l) / s) + 1)
+      - threshold: 46.98 (95% confidence level; LNV <= 46.98 -> Encrypted [1])
+
+    Returns: (success: bool, lnv_stat: float, None)
+    """
+    chi2_scores = compute_nibble_window_chi2(byte_data, window_size=window_size, overlap_size=overlap_size)
+    if chi2_scores.size < 2:
+        return (False, 0.0, None)
+
     lnv_val = float(np.var(chi2_scores))
     return (bool(lnv_val <= threshold), lnv_val, None)
 
